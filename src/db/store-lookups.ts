@@ -17,6 +17,7 @@ import {
 	lookupCallsKey,
 	takeSearchStatement,
 } from "./lookup-calls";
+import { merchantKeySql } from "./merchant-key";
 import { merchantLookups } from "./schema";
 import { lineGuessSql } from "./suggestions-queue";
 
@@ -182,10 +183,27 @@ export const LINE_GUESS_CLEAR =
 export const KEPT_OFF = "UPDATE lookup_answers SET kept = 0 WHERE kept = 1";
 
 /**
+ * The merchant keys a line drop reaches (#1188), as one `WITH` clause with one `?` (the texts, a JSON array): the keys of
+ * the dropped texts, and every merchant key that a transaction carries whose raw_name is a bank text of a dropped text.
+ * Sync copies a waiting bank text's guessed names onto the Plaid-named key its charges carry (copyPlaidNamesSql), and that
+ * key's own lookup text can differ, so the charges are the link. Both drop statements read this set, so they agree.
+ */
+const DROPPED_KEYS_SQL = `WITH texts(text) AS (SELECT value FROM json_each(?)),
+	 dropped_banks(bank) AS (SELECT k.merchant_key FROM merchant_lookup_texts k WHERE k.lookup_text IN (SELECT text FROM texts)),
+	 dropped_keys(merchant_key) AS (
+	   SELECT bank FROM dropped_banks
+	   UNION
+	   SELECT ${merchantKeySql("t")} FROM transactions t WHERE t.raw_name IN (SELECT bank FROM dropped_banks)
+	 )`;
+
+/**
  * Drops the line from every row of these texts: a row that still holds its kept line-backed guess has it cleared, then
- * no lookup_answers row of the texts counts any more. Then the names Workers AI guessed for the texts' keys are withdrawn
- * (the machine's WITHDRAW), so the next night asks them again without the line (spec §7:247). Four statements per 500 texts, the
- * clear first, since it reads kept = 1, and the withdraw before the sweep, which reads the withdrawn status.
+ * no lookup_answers row of the texts counts any more. Then the names Workers AI guessed for the texts' keys, and for the
+ * Plaid-named keys of their charges (DROPPED_KEYS_SQL), are withdrawn (the machine's WITHDRAW), so the next night asks them
+ * again without the line (spec §7:247). Four statements per 500 texts, the clear first, since it reads kept = 1, and the
+ * withdraw before the sweep, which reads the withdrawn status. The withdraw may also take a Plaid-named key's names that came
+ * from another bank text of the same key; that is accepted, and the name run asks such a key again only if it is also a bank
+ * text of an unnamed charge, otherwise it gets Plaid's own name on a later sync page, or none.
  * The privacy skip (claimNext, #1040) and "Don't use this" (#988) batch it with their own status change.
  */
 export function dropLineStatements(
@@ -209,19 +227,23 @@ export function dropLineStatements(
 			.bind(json),
 		db
 			// stays raw: a set with no cap (decision 209); the machine's WITHDRAW for a waiting guess, a name that is not its key.
-			// Accepted gap (#987): a guess that sync copied to a Plaid-named key with a different lookup text is not withdrawn here.
+			// Narrowed (#1188), not closed: a copy survives sync's own clean-up only when the Plaid name is also a bank text whose
+			// lookup text differs from the copied one (sync.ts), and a key whose linking charge was later removed or renamed is
+			// still not reached.
 			.prepare(
-				`UPDATE merchants SET suggestion_status = 'none', names_asked = 0
+				`${DROPPED_KEYS_SQL}
+				UPDATE merchants SET suggestion_status = 'none', names_asked = 0
 				WHERE suggestion_status = 'pending' AND display_name IS NULL
-				  AND raw_name IN (SELECT k.merchant_key FROM merchant_lookup_texts k WHERE k.lookup_text IN (SELECT value FROM json_each(?)))
+				  AND raw_name IN (SELECT merchant_key FROM dropped_keys)
 				  AND EXISTS (SELECT 1 FROM merchant_suggested_names g WHERE g.merchant_key = merchants.raw_name AND g.name != merchants.raw_name)`,
 			)
 			.bind(json),
 		db
-			// stays raw: a set with no cap (decision 209); the sweep as sync.ts sweepStaleNamesSql (invariant I1).
+			// stays raw: a set with no cap (decision 209); the sweep as sync.ts sweepStaleNamesSql (invariant I1), over the same keys.
 			.prepare(
-				`DELETE FROM merchant_suggested_names
-				WHERE merchant_key IN (SELECT k.merchant_key FROM merchant_lookup_texts k WHERE k.lookup_text IN (SELECT value FROM json_each(?)))
+				`${DROPPED_KEYS_SQL}
+				DELETE FROM merchant_suggested_names
+				WHERE merchant_key IN (SELECT merchant_key FROM dropped_keys)
 				  AND merchant_key IN (SELECT raw_name FROM merchants WHERE suggestion_status = 'none')`,
 			)
 			.bind(json),
