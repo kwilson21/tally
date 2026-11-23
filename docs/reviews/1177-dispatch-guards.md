@@ -1,6 +1,6 @@
 # Second-ask dispatch guards
 
-Local proposal for the current review findings; no production migration or lookup activation is authorized by this document.
+No production migration or lookup activation is authorized by this document.
 
 The second ask takes a durable per-transaction dispatch claim in the same SQL statement that checks the live line, privacy, switches, unchanged transaction and merchant mapping, sibling-name coverage, and ordinary-queue priority. Only the winner receives the line and can transmit. It rechecks the household day and time budget immediately afterward.
 
@@ -21,8 +21,6 @@ Disable lookup and drain old workers/workflows before rollout because old code d
 ## Verification limits
 
 All requests in these tests use fake model responses and seeded local D1 data. Passing them proves neither current production settings nor live model quality. Remote migration, activation, paid calls and production financial data access are out of scope.
-
-No deepening needed: the existing line module owns the single final-snapshot gate; this fix extends that boundary rather than adding a second rule implementation.
 
 ## Learned-line source races
 
