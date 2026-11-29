@@ -403,10 +403,21 @@ describe("Don't use this redraws the edit panel's name parts (#1191)", () => {
 			name_pick: `s:${WAITING}`,
 		});
 
-		const row = html.match(/<details[^>]*id="detail-name"[^>]*>/)?.[0] ?? "";
+		// The Name row's own <details> tag, split into attributes: `open` is a bare attribute DetailRow draws when a pick
+		// forces the row open (open={Boolean(errors.merchant || namePick)}), so it must be absent from that tag exactly.
+		const row = html.match(/<details\b[^>]*\bid="detail-name"[^>]*>/)?.[0];
 
-		expect(html).not.toContain(WAITING);
-		expect(row).not.toContain(" open");
+		expect(row).toBeDefined();
+		// Hono draws the open attribute as open="" when it is set, so the attribute is matched by its name, not as a token.
+		expect(row).not.toMatch(/\sopen(=|\s|>)/);
+		// NameChoices draws a radio per offered name, valued by pickValue (`s:<name>`); the withdrawn name is no longer one.
+		expect(html).not.toContain(`value="s:${WAITING}"`);
+
+		const checkedNames = (html.match(/<input[^>]*>/g) ?? []).filter(
+			(tag) => tag.includes('value="s:') && /\schecked(=|\s|>)/.test(tag),
+		);
+
+		expect(checkedNames).toEqual([]);
 	});
 
 	it("with no waiting name, the heading and the Name row keep what they showed", async () => {
