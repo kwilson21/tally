@@ -1851,6 +1851,16 @@ async function postedRuleCategoryName(
 	return categoryNamed(db, id);
 }
 
+/** The rule's category as the posted panel showed it, when the panel had the rule on (alwaysWas); the save never reads it. */
+async function postedRuleNamed(
+	db: D1Database,
+	values: Edit,
+): Promise<string | undefined> {
+	return values.alwaysWas
+		? postedRuleCategoryName(db, values.merchantRuleWas)
+		: undefined;
+}
+
 /** A category by id, archived or not: its name, or undefined. */
 async function categoryNamed(db: D1Database, id: number) {
 	return (
@@ -3077,9 +3087,7 @@ transactions.post(
 
 		const pick = offeredNamePick(form, after.nameChoices.names);
 
-		const postedRule = values.alwaysWas
-			? await postedRuleCategoryName(c.env.DB, values.merchantRuleWas)
-			: undefined;
+		const postedRule = await postedRuleNamed(c.env.DB, values);
 
 		return c.html(
 			<EditSheet
@@ -3384,9 +3392,7 @@ async function savePanel(
 
 		// The rule the panel posted, named as it was: another tab may have set the store's rule since, and the
 		// save clears only the rule posted (saveEdit), so the hint must not name the rule the store has now.
-		const postedRuleName = values.alwaysWas
-			? await postedRuleCategoryName(c.env.DB, values.merchantRuleWas)
-			: undefined;
+		const postedRuleName = await postedRuleNamed(c.env.DB, values);
 
 		return renderList(c, today, filters, {
 			status: 422,
