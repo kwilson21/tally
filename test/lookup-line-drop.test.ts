@@ -546,29 +546,34 @@ async function seedPlaidCase(): Promise<void> {
 	await seedMerchant(db, { key: PLAID, status: "pending", names: [GUESS] });
 }
 
-/** Drops L the two ways the app does: "Don't use this" (dontUseStatements) and the privacy skip in the claim. */
-const DROPS = {
-	"Don't use this": async () => {
-		await db.batch(dontUseStatements(db, L));
-	},
-	"the privacy skip": async () => {
-		await makePrivate(T);
-		await claimNext(gateEnv(fakeAi([]).ai) as LookupEnv, {
-			token: "claim-1188",
-			bySync: false,
-		});
-	},
-} as const;
+/** Drops L as "Don't use this" does (dontUseStatements). */
+async function dropByDontUse(): Promise<void> {
+	await db.batch(dontUseStatements(db, L));
+}
+
+/** Drops L as the privacy skip does: T is flagged private, and a claim skips the found store. */
+async function dropByPrivacySkip(): Promise<void> {
+	await makePrivate(T);
+
+	// SAFETY: gateEnv gives the database, the gate's cap and the AI binding, the only keys a claim reads.
+	await claimNext(gateEnv(fakeAi([]).ai) as LookupEnv, {
+		token: "claim-1188",
+		bySync: false,
+	});
+}
 
 describe("a line drop reaches a guess copied to a Plaid-named key (#1188)", () => {
 	lookupRunSetup();
 
 	// 1. The issue's case: the Plaid-named key's copied guess is withdrawn with the bank text's, through either drop.
-	it.each(Object.keys(DROPS) as (keyof typeof DROPS)[])(
+	it.each([
+		["Don't use this", dropByDontUse],
+		["the privacy skip", dropByPrivacySkip],
+	] as const)(
 		"1. %s: the Plaid-named key and its bank text are both 'none' with no names and not asked (mutation: the old withdraw, which reaches only keys whose own lookup text is dropped)",
-		async (how) => {
+		async (_how, drop) => {
 			await seedPlaidCase();
-			await DROPS[how]();
+			await drop();
 
 			const none = {
 				status: "none",
@@ -576,6 +581,7 @@ describe("a line drop reaches a guess copied to a Plaid-named key (#1188)", () =
 				displayName: null,
 				names: [],
 			};
+
 			expect(await merchantRow(PLAID)).toEqual(none);
 			expect(await merchantRow(T)).toEqual(none);
 			await assertMerchantInvariants(db);
@@ -702,13 +708,16 @@ describe("a line drop reaches a guess copied to a Plaid-named key (#1188)", () =
 	// 10. Many charges and a split part under T: the key is withdrawn once, with no error.
 	it("10. a key with many charges and a split part under the dropped text is withdrawn once, with no error", async () => {
 		await seedPlaidCase();
+
 		for (let i = 0; i < 5; i += 1) {
 			await addRow({ raw_name: T, merchant_name: PLAID });
 		}
+
 		const parent = await addRow({
 			raw_name: "Alder Market",
 			merchant_name: PLAID,
 		});
+
 		await addRow({ raw_name: T, merchant_name: PLAID, parent_id: parent });
 
 		await expect(db.batch(dontUseStatements(db, L))).resolves.toBeDefined();
