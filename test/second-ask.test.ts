@@ -4,7 +4,7 @@ import { cleanBankText } from "../src/clean-bank-text";
 import type { AiSwitches } from "../src/db/ai-switches";
 import { AI_SWITCHES_ALL_ON, saveAiSwitches } from "../src/db/ai-switches";
 import { suggestionQueue } from "../src/db/suggestions-queue";
-import { listRowsByIds } from "../src/db/transactions";
+import { countWaitingForJev, listRowsByIds } from "../src/db/transactions";
 import { lookupTextOf } from "../src/lookup/lookup-text";
 import { askSecondRow, readSecondAsk } from "../src/lookup/second-ask";
 import { ASK_BUDGET_MS, dailyJevCap } from "../src/sort-groups";
@@ -1961,6 +1961,66 @@ describe("final-snapshot concurrency guards", () => {
 			}
 		},
 	);
+	it("refuses a sibling that arrives at the claim, with no bank-text rule covering it", async () => {
+		const id = await base();
+		const fake = fakeJev(() => categoryReply("Groceries", 0.95));
+		await runSecond(fake.fetchImpl, {
+			beforeAttempt: async (step) => {
+				if (step !== `lookup-second-row-${id}`) return;
+				beforeFinalRead(async () => {
+					await guessRow(SIDE_RAW, {
+						plaid_transaction_id: "late-sibling",
+						category_confidence: 0.9,
+					});
+					await db
+						.prepare(
+							"INSERT INTO merchant_lookup_texts (merchant_key, lookup_text, private) VALUES (?, ?, 0)",
+						)
+						.bind(SIDE_RAW, lookupTextOf(STORE_A))
+						.run();
+				});
+			},
+		});
+		expect(fake.bodies).toHaveLength(0);
+		expect(await answerOf(id)).toBeNull();
+		expect(await dayCount()).toBe(0);
+	});
+});
+
+describe("the asked move's amount is checked at its save", () => {
+	it("a failed call whose row changed amount writes no answer", async () => {
+		const id = await base();
+
+		const fake = fakeJev(async () => {
+			await db
+				.prepare("UPDATE transactions SET amount_cents = 1300 WHERE id = ?")
+				.bind(id)
+				.run();
+
+			return new Response("", { status: 500 });
+		});
+
+		await runSecond(fake.fetchImpl);
+		expect(fake.bodies).toHaveLength(1);
+		expect(await answerOf(id)).toBeNull();
+	});
+
+	it("a lost call whose row changed amount writes no answer", async () => {
+		const id = await base();
+		const fake = fakeJev(() => categoryReply("Groceries", 0.95));
+		await runSecond(fake.fetchImpl, {
+			beforeAttempt: async (step) => {
+				if (step !== `lookup-second-row-${id}`) return;
+				await db
+					.prepare("UPDATE transactions SET amount_cents = 1300 WHERE id = ?")
+					.bind(id)
+					.run();
+				throw new Error("lost ask step");
+			},
+		});
+		expect(fake.bodies).toHaveLength(0);
+		expect(await answerOf(id)).toBeNull();
+	});
 });
 
 describe("durable second-ask claims", () => {
@@ -1977,6 +2037,30 @@ describe("durable second-ask claims", () => {
 		vi.setSystemTime(NOON_MS + 16 * MINUTE);
 		await runSecond(fake.fetchImpl, { runId: "later-second-run" });
 		expect(fake.bodies).toHaveLength(1);
+	});
+
+	it("a row with a second-ask claim is not owed, and is owed again once the claim is gone", async () => {
+		const id = await base();
+		await db
+			.prepare(
+				"INSERT INTO lookup_second_claims (transaction_id, turn_id) VALUES (?, 'earlier')",
+			)
+			.bind(id)
+			.run();
+		expect(
+			await readSecondAsk(gateOpen, { turnId: "claimed", bySync: false }),
+		).toBeNull();
+		await db
+			.prepare("DELETE FROM lookup_second_claims WHERE transaction_id = ?")
+			.bind(id)
+			.run();
+
+		const plan = await readSecondAsk(gateOpen, {
+			turnId: "unclaimed",
+			bySync: false,
+		});
+
+		expect(plan?.rows[0]?.id).toBe(id);
 	});
 });
 
@@ -2080,6 +2164,32 @@ describe("dispatch claim lifecycle", () => {
 		expect(fake.bodies).toHaveLength(1);
 		expect(await answerOf(id)).toBeNull();
 		expect((await guessOf(id))?.confidence).toBe(0.6);
+	});
+
+	it("a row already answered is not asked again, even with no claim row", async () => {
+		await base();
+
+		const plan = await readSecondAsk(gateOpen, {
+			turnId: "answered-row",
+			bySync: false,
+		});
+
+		if (!plan?.rows[0]) throw new Error("missing positive-control plan");
+		const row = plan.rows[0];
+		await db
+			.prepare(
+				"INSERT INTO lookup_answers (transaction_id, lookup_text, kept) VALUES (?, ?, 0)",
+			)
+			.bind(row.id, row.text)
+			.run();
+		const fake = fakeJev(() => categoryReply("Groceries", 0.95));
+
+		const outcome = await askSecondRow("jev", db, plan, row, fake.fetchImpl, {
+			attempt: 1,
+		});
+
+		expect(fake.bodies).toHaveLength(0);
+		expect(outcome.outcome).toBe("no-line");
 	});
 });
 
@@ -2197,6 +2307,40 @@ describe("bounded learned-line dispatch evidence", () => {
 		expect(await answerOf(id)).toBeNull();
 		expect((await guessOf(id))?.confidence).toBe(0.6);
 		expect(await dayCount()).toBe(0);
+	});
+
+	it("yields the step, with no call, when the learned-line evidence is over its bound", async () => {
+		const id = await base();
+
+		const plan = await readSecondAsk(gateOpen, {
+			turnId: "over-bound",
+			bySync: false,
+		});
+
+		if (!plan?.rows[0]) throw new Error("missing positive-control plan");
+		await guessRow(`synthetic oversized ${"x".repeat(600_000)}`, {
+			plaid_transaction_id: "oversized-learned-source",
+			merchant_name: "Other Store",
+			category_id: await categoryId("Groceries"),
+			category_source: "user",
+		});
+		expect(
+			await countWaitingForJev(db, { categories: true, income: true }),
+		).toBe(0);
+		const fake = fakeJev(() => categoryReply("Groceries", 0.95));
+
+		const outcome = await askSecondRow(
+			"jev",
+			db,
+			plan,
+			plan.rows[0],
+			fake.fetchImpl,
+			{ attempt: 1 },
+		);
+
+		expect(plan.rows[0].id).toBe(id);
+		expect(outcome.outcome).toBe("yield");
+		expect(fake.bodies).toHaveLength(0);
 	});
 });
 
