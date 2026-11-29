@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { AI_SWITCHES_ALL_ON, saveAiSwitches } from "../src/db/ai-switches";
-import { dropLineStatements } from "../src/db/store-lookups";
+import { merchantsToAsk } from "../src/db/merchant-names";
+import { dontUseStatements, dropLineStatements } from "../src/db/store-lookups";
 import { claimNext, type LookupEnv } from "../src/lookup/run";
 import { suggestMerchantNames } from "../src/suggest-names-pending";
 import { fakeAi as aiFake } from "./helpers/doubles";
@@ -501,5 +502,232 @@ describe("a found store flagged private, through the claim", () => {
 		await suggestMerchantNames(gateEnv(ai));
 
 		expect(requests).toEqual([`Bank text: ${name}`]);
+	});
+});
+
+// #1188: sync copies a waiting bank text's guessed names onto the Plaid-named key its charges carry. That key's own lookup
+// text can differ from the bank text's, so a drop of the bank text's line must reach the key through its charges.
+// T is the bank text (lookup text L, line found) and PLAID the Plaid-named key with its own lookup text. Each test's
+// charges say which key they carry. The drop runs through "Don't use this" or through the privacy skip.
+const PLAID = "Alder Coffee Co";
+const GUESS = "Alder Cafe Tidy";
+const T = storeName(0);
+const L = textOf(T);
+
+async function seedPlaidCase(): Promise<void> {
+	await db.batch([
+		db.prepare("DELETE FROM bill_payments"),
+		db.prepare("DELETE FROM transactions"),
+		db.prepare("DELETE FROM merchant_suggested_names"),
+		db.prepare("DELETE FROM merchants"),
+	]);
+	await db
+		.prepare(
+			"INSERT INTO merchant_lookups (lookup_text, status, line) VALUES (?, 'found', ?)",
+		)
+		.bind(L, LINE)
+		.run();
+	await db
+		.prepare(
+			"INSERT INTO merchant_lookup_texts (merchant_key, lookup_text, private) VALUES (?, ?, 0)",
+		)
+		.bind(T, L)
+		.run();
+	await db
+		.prepare(
+			"INSERT INTO merchant_lookup_texts (merchant_key, lookup_text, private) VALUES (?, ?, 0)",
+		)
+		.bind(PLAID, textOf(PLAID))
+		.run();
+	// An unnamed charge keeps T a bank text that charges still read (and keeps L pickable for the privacy skip).
+	await addRow({ raw_name: T });
+	await addRow({ raw_name: T, merchant_name: PLAID });
+	await seedMerchant(db, { key: T, status: "pending", names: [GUESS] });
+	await seedMerchant(db, { key: PLAID, status: "pending", names: [GUESS] });
+}
+
+/** Drops L as "Don't use this" does (dontUseStatements). */
+async function dropByDontUse(): Promise<void> {
+	await db.batch(dontUseStatements(db, L));
+}
+
+/** Drops L as the privacy skip does: T is flagged private, and a claim skips the found store. */
+async function dropByPrivacySkip(): Promise<void> {
+	await makePrivate(T);
+
+	// SAFETY: gateEnv gives the database, the gate's cap and the AI binding, the only keys a claim reads.
+	await claimNext(gateEnv(fakeAi([]).ai) as LookupEnv, {
+		token: "claim-1188",
+		bySync: false,
+	});
+}
+
+describe("a line drop reaches a guess copied to a Plaid-named key (#1188)", () => {
+	lookupRunSetup();
+
+	// 1. The issue's case: the Plaid-named key's copied guess is withdrawn with the bank text's, through either drop.
+	it.each([
+		["Don't use this", dropByDontUse],
+		["the privacy skip", dropByPrivacySkip],
+	] as const)(
+		"1. %s: the Plaid-named key and its bank text are both 'none' with no names and not asked (mutation: the old withdraw, which reaches only keys whose own lookup text is dropped)",
+		async (_how, drop) => {
+			await seedPlaidCase();
+			await drop();
+
+			const none = {
+				status: "none",
+				namesAsked: false,
+				displayName: null,
+				names: [],
+			};
+
+			expect(await merchantRow(PLAID)).toEqual(none);
+			expect(await merchantRow(T)).toEqual(none);
+			await assertMerchantInvariants(db);
+		},
+	);
+
+	// 2. A display name a person chose stays.
+	it("2. a Plaid-named key with a display name a person chose keeps its names and status (mutation: the withdraw without its display_name guard)", async () => {
+		await seedPlaidCase();
+		await seedMerchant(db, {
+			key: PLAID,
+			status: "pending",
+			names: [GUESS],
+			displayName: "Alder Coffee",
+		});
+
+		await db.batch(dontUseStatements(db, L));
+
+		expect(await merchantRow(PLAID)).toEqual({
+			status: "pending",
+			namesAsked: false,
+			displayName: "Alder Coffee",
+			names: [GUESS],
+		});
+		await assertMerchantInvariants(db);
+	});
+
+	// 3. A decided key keeps its status and its names.
+	it("3. a Plaid-named key whose suggestion is accepted keeps its status and names (mutation: the withdraw without its status guard)", async () => {
+		await seedPlaidCase();
+		await seedMerchant(db, { key: PLAID, status: "accepted", names: [GUESS] });
+
+		await db.batch(dontUseStatements(db, L));
+
+		expect(await merchantRow(PLAID)).toEqual({
+			status: "accepted",
+			namesAsked: false,
+			displayName: null,
+			names: [GUESS],
+		});
+		await assertMerchantInvariants(db);
+	});
+
+	// 4. A key none of whose charges has a bank text of L is out of reach: its names stay.
+	it("4. a key with no charge under a bank text of L keeps its names (mutation: the widened set taken from every key's merchant row, not from the charges of L's bank texts)", async () => {
+		await seedPlaidCase();
+		const OTHER = "Birch Market Co";
+		await db
+			.prepare(
+				"INSERT INTO merchant_lookup_texts (merchant_key, lookup_text, private) VALUES (?, ?, 0)",
+			)
+			.bind(OTHER, textOf(OTHER))
+			.run();
+		await addRow({ raw_name: "Birch Bank Text", merchant_name: OTHER });
+		await seedMerchant(db, { key: OTHER, status: "pending", names: [GUESS] });
+
+		await db.batch(dontUseStatements(db, L));
+
+		expect(await merchantRow(OTHER)).toEqual({
+			status: "pending",
+			namesAsked: false,
+			displayName: null,
+			names: [GUESS],
+		});
+		await assertMerchantInvariants(db);
+	});
+
+	// 7. A pending key whose only name is its own key (Plaid's name) stays.
+	it("7. a Plaid-named key whose only name is its own key stays pending with that name (mutation: the withdraw without its 'a name that is not its key' condition)", async () => {
+		await seedPlaidCase();
+		await seedMerchant(db, { key: PLAID, status: "pending", names: [PLAID] });
+
+		await db.batch(dontUseStatements(db, L));
+
+		expect(await merchantRow(PLAID)).toEqual({
+			status: "pending",
+			namesAsked: false,
+			displayName: null,
+			names: [PLAID],
+		});
+		await assertMerchantInvariants(db);
+	});
+
+	// 8. The accepted over-reach: the key also has a charge under a text that is not dropped, and its guess came from that one.
+	it("8. a key with charges under the dropped text and under another text, whose guess came from the other, is withdrawn (pins the accepted over-reach in the brief)", async () => {
+		await seedPlaidCase();
+		const OTHER_TEXT = storeName(1);
+		await db
+			.prepare(
+				"INSERT INTO merchant_lookup_texts (merchant_key, lookup_text, private) VALUES (?, ?, 0)",
+			)
+			.bind(OTHER_TEXT, textOf(OTHER_TEXT))
+			.run();
+		await addRow({ raw_name: OTHER_TEXT, merchant_name: PLAID });
+
+		await db.batch(dontUseStatements(db, L));
+
+		expect(await merchantRow(PLAID)).toEqual({
+			status: "none",
+			namesAsked: false,
+			displayName: null,
+			names: [],
+		});
+		await assertMerchantInvariants(db);
+	});
+
+	// 9. The key is also a bank text of an unnamed charge: it is withdrawn, and the name run asks for it again.
+	it("9. a key that is also a bank text of an unnamed charge is withdrawn, and merchantsToAsk lists it again", async () => {
+		await seedPlaidCase();
+		await addRow({ raw_name: PLAID });
+
+		await db.batch(dontUseStatements(db, L));
+
+		expect(await merchantRow(PLAID)).toEqual({
+			status: "none",
+			namesAsked: false,
+			displayName: null,
+			names: [],
+		});
+		expect(await merchantsToAsk(db, 1000)).toContain(PLAID);
+		await assertMerchantInvariants(db);
+	});
+
+	// 10. Many charges and a split part under T: the key is withdrawn once, with no error.
+	it("10. a key with many charges and a split part under the dropped text is withdrawn once, with no error", async () => {
+		await seedPlaidCase();
+
+		for (let i = 0; i < 5; i += 1) {
+			await addRow({ raw_name: T, merchant_name: PLAID });
+		}
+
+		const parent = await addRow({
+			raw_name: "Alder Market",
+			merchant_name: PLAID,
+		});
+
+		await addRow({ raw_name: T, merchant_name: PLAID, parent_id: parent });
+
+		await expect(db.batch(dontUseStatements(db, L))).resolves.toBeDefined();
+
+		expect(await merchantRow(PLAID)).toEqual({
+			status: "none",
+			namesAsked: false,
+			displayName: null,
+			names: [],
+		});
+		await assertMerchantInvariants(db);
 	});
 });
