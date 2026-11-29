@@ -1851,6 +1851,16 @@ async function postedRuleCategoryName(
 	return categoryNamed(db, id);
 }
 
+/** The rule's category as the posted panel showed it, when the panel had the rule on (alwaysWas); the save never reads it. */
+async function postedRuleNamed(
+	db: D1Database,
+	values: Edit,
+): Promise<string | undefined> {
+	return values.alwaysWas
+		? postedRuleCategoryName(db, values.merchantRuleWas)
+		: undefined;
+}
+
 /** A category by id, archived or not: its name, or undefined. */
 async function categoryNamed(db: D1Database, id: number) {
 	return (
@@ -2987,7 +2997,7 @@ transactions.post("/transactions/:id{[0-9]+}/category/lock", async (c) => {
 
 /**
  * The category part as a posted form leaves it: the pick the person made kept, the rule tick as they set it, and the
- * merchant rule named by its category. The lock route and "Don't use this" on a store's line (#988) both answer with it.
+ * merchant rule named by its category. The lock route answers with it.
  */
 async function categoryChoiceFrom(
 	c: Context<App>,
@@ -2995,7 +3005,6 @@ async function categoryChoiceFrom(
 	form: FormData,
 	categories: Category[],
 	locked: RefundPurchase | undefined,
-	focus = false,
 ) {
 	// A locked choice is disabled, so the browser posts none of its radios: it carries the last pick in hidden
 	// fields (CategoryChoice), and the row's own category is drawn only when nothing is posted.
@@ -3029,15 +3038,14 @@ async function categoryChoiceFrom(
 					? { checked: form.get("always") === "1", ruleCategory: ruleName }
 					: undefined
 			}
-			focus={focus}
 		/>
 	);
 }
 
-// "Don't use this" on a store's lookup line in the edit panel (#988, P146 B). The panel stays open: only its category part is
-// drawn again, with no guess line, and takes focus, since it is not a control. Without JavaScript the press is a plain redirect
-// back to the panel. A store with several lookup texts keeps the lines of its other texts; the toast names the store.
-// The store's name and the line are never logged.
+// "Don't use this" on a store's lookup line in the edit panel (#988, P146 B). The panel stays open and is drawn again with no
+// guess line: its Category part takes focus, since it is not a control, and its heading and Name row are swapped out of band,
+// so a withdrawn name leaves them too (#1191). Without JavaScript the press is a plain redirect back to the panel. A store with
+// several lookup texts keeps the lines of its other texts; the toast names the store. The store's name and the line are never logged.
 transactions.post(
 	"/transactions/:id{[0-9]+}/lookup-line/dont-use",
 	async (c) => {
@@ -3065,17 +3073,39 @@ transactions.post(
 			}),
 		);
 
+		// The sheet as the panel now stands (#1191): drawn from the row as it is after the press and from the form as it was
+		// posted, the way a save's 422 draws it, so the answer's Category part keeps the person's picks and notes.
 		const after = (await transactionAt(c)) ?? tx;
+		const today = await householdToday(c.env.DB);
+
+		const values = postedValues(after, form, {
+			category: form.get("category"),
+			newCategoryName: textOf(form.get("new_category_name")),
+			refundOfId: postedRefundOf(after, form),
+			noteLeftAlone: noteLeftAloneOf(form),
+		});
+
+		const pick = offeredNamePick(form, after.nameChoices.names);
+
+		const postedRule = await postedRuleNamed(c.env.DB, values);
 
 		return c.html(
-			await categoryChoiceFrom(
-				c,
-				after,
-				form,
-				await activeCategories(c.env.DB),
-				undefined,
-				true,
-			),
+			<EditSheet
+				tx={after}
+				back={back}
+				categories={await activeCategories(c.env.DB)}
+				people={await householdPeopleList(c.env.DB)}
+				values={values}
+				refunds={await refundPurchases(c.env.DB, after)}
+				today={today}
+				namePick={pick || null}
+				nameWas={form.get("merchant_was")?.toString() ?? null}
+				nameScope={form.get("name_scope") === "all" ? "all" : "one"}
+				jevCategories={await jevAnswersCategories(c)}
+				ruleCategoryName={postedRule}
+				cashValues={cashValuesOf(after, form)}
+				focusCategory
+			/>,
 		);
 	},
 );
@@ -3121,6 +3151,111 @@ type PanelCorrection = {
 };
 
 /**
+ * The edit panel's values as the panel posted them (`form`): what a save's 422 draws, and what "Don't use this" draws (#1191).
+ * `category` and `newCategoryName` are what the person chose, captured before a save empties the form of them; `refundOfId`
+ * is the purchase the panel posted, and `noteLeftAlone` is whether the saved note stays (noteLeftAloneOf).
+ */
+function postedValues(
+	tx: TransactionDetail,
+	form: FormData,
+	{
+		category,
+		newCategoryName,
+		refundOfId,
+		noteLeftAlone,
+	}: {
+		category: string | File | null;
+		newCategoryName: string;
+		refundOfId: number | null;
+		noteLeftAlone: boolean;
+	},
+): Edit {
+	return {
+		categoryId: numberOfPosted(category) || null,
+		newCategory: category === "new",
+		newCategoryName,
+		alwaysForMerchant: form.get("always") === "1",
+		alwaysWas: form.get("always_was") === "1",
+		merchantRuleWas: numberOfPosted(form.get("rule_category_was")) || null,
+		displayName: textOrNull(form.get("merchant")),
+		// A file in either note is drawn back as the saved note, or "" when there is none, as a browser posts an
+		// empty box (parseEdit reads a file as not posted), never as text. A null here would draw the note in note_was.
+		note: noteLeftAlone
+			? (tx.note ?? "")
+			: (form.get("note")?.toString() ?? null),
+		noteWas:
+			noteLeftAlone || form.get("note_was") instanceof File
+				? (tx.note ?? "")
+				: (form.get("note_was")?.toString() ?? null),
+		excluded: form.get("excluded") === "1",
+		excludedWas: form.has("excluded_was")
+			? form.get("excluded_was") === "1"
+			: undefined,
+		income: form.get("income") === "1",
+		incomeWas: form.get("income_was") === "1",
+		creditReviewed: form.get("creditReviewed") === "1",
+		creditReviewedWas: form.get("creditReviewed_was") === "1",
+		creditReviewedProvided:
+			form.get("creditReviewedVisible") === "1" || form.has("creditReviewed"),
+		refundOfId,
+		// SAFETY: the panel posts kind from its radio inputs, one per TRANSACTION_KINDS value (edit-panel.tsx), so it is an Edit["kind"].
+		kind: form.has("kind")
+			? (form.get("kind")?.toString() as Edit["kind"])
+			: tx.kind,
+		// SAFETY: kind_was is the panel's hidden copy of the kind it drew, a TRANSACTION_KINDS value or empty for a row with none (edit-panel.tsx).
+		kindWas: form.get("kind_was")?.toString() as Edit["kindWas"],
+		forPersonId: form.has("for_person_id")
+			? numberOfPosted(form.get("for_person_id")) || null
+			: tx.forPersonId,
+		forPersonIdWas: numberOfPosted(form.get("for_person_id_was")) || null,
+	};
+}
+
+/** Only a top-level cash entry has the Amount and Date fields; a split part's date and amount come from its parent. */
+function cashValuesOf(
+	tx: TransactionDetail,
+	form: FormData,
+): { date: string; amount: string } | undefined {
+	return tx.accountType === "cash" && tx.parentId === null
+		? {
+				date: form.get("date")?.toString() ?? tx.date,
+				amount: form.get("amount")?.toString() ?? centsToAmount(tx.amountCents),
+			}
+		: undefined;
+}
+
+/**
+ * Whether the saved note stays as it is: the note was not posted as text (a file, or a Change the parts replay's marker),
+ * or Details is off, its baseline was a file and no text came with it.
+ */
+function noteLeftAloneOf(form: FormData): boolean {
+	return (
+		form.get("note") instanceof File ||
+		form.get("note_not_posted") === "1" ||
+		(form.get("details_visible") === "0" &&
+			form.get("note_was") instanceof File &&
+			!(form.get("note")?.toString() ?? "").trim())
+	);
+}
+
+/**
+ * The name the panel posted, when the row still offers it. A pick the row no longer offers (a guess withdrawn since the
+ * panel was drawn, or the names switched off) is dropped from the form, so nothing is picked (#1191).
+ */
+function offeredNamePick(form: FormData, offered: readonly string[]): string {
+	const pick = form.get("name_pick")?.toString() ?? "";
+
+	const stillOffered =
+		pick === STORE_VALUE ||
+		pick === OWN_VALUE ||
+		offered.some((name) => pickValue(name) === pick);
+
+	if (pick && !stillOffered) form.delete("name_pick");
+
+	return stillOffered ? pick : "";
+}
+
+/**
  * Saves the edit panel as `form` posted it, for `tx` (spec §8): the check, the save, the toast and the
  * list again. Change the parts (spec §8.4) is a save that the amount breaks the parts of: it answers with
  * the split sheet at that amount, holding the panel's other changes, which are saved with the corrected parts.
@@ -3147,15 +3282,7 @@ async function savePanel(
 	// must be one the panel offers (the current link always is).
 	const refunds = await refundPurchases(c.env.DB, tx);
 
-	// Only a top-level cash entry has the Amount and Date fields; a split part's date and amount come from its parent.
-	const cashValues =
-		tx.accountType === "cash" && tx.parentId === null
-			? {
-					date: form.get("date")?.toString() ?? tx.date,
-					amount:
-						form.get("amount")?.toString() ?? centsToAmount(tx.amountCents),
-				}
-			: undefined;
+	const cashValues = cashValuesOf(tx, form);
 
 	const cashParsed = cashValues
 		? parseCashDateAmount(cashValues.date, cashValues.amount, today)
@@ -3193,15 +3320,8 @@ async function savePanel(
 	// A name choice counts only while it is still offered: the panel may have been opened before "Suggest store
 	// names" went off or before the suggestion was settled elsewhere, and a person's save must not accept or
 	// turn down a guess they can no longer see. A name typed in the field is always their own.
-	const pick = form.get("name_pick")?.toString() ?? "";
 	const offered = tx.nameChoices.names;
-
-	const stillOffered =
-		pick === STORE_VALUE ||
-		pick === OWN_VALUE ||
-		offered.some((name) => pickValue(name) === pick);
-
-	if (pick && !stillOffered) form.delete("name_pick");
+	const pick = offeredNamePick(form, offered);
 
 	// "Looks right" with nothing ticked confirms Tally's guess for the store, as it does without the Rename list:
 	// it names the merchant (all), whatever scope the hidden list posted (decision 101). A guess the panel
@@ -3256,63 +3376,23 @@ async function savePanel(
 	// is the household as it is now, used when a For person was removed during the save.
 	// The note was not posted as text (a file, or a Change the parts replay's marker), or Details is off, its baseline was a file
 	// and no text came with it: the saved note stays, drawn in both boxes so a resubmit cannot clear it.
-	const noteLeftAlone =
-		form.get("note") instanceof File ||
-		form.get("note_not_posted") === "1" ||
-		(form.get("details_visible") === "0" &&
-			form.get("note_was") instanceof File &&
-			!(form.get("note")?.toString() ?? "").trim());
+	const noteLeftAlone = noteLeftAloneOf(form);
 
 	const showErrors = async (
 		errors: EditErrors,
 		changePartsTotalCents?: number,
 		shownPeople: HouseholdPerson[] = people,
 	) => {
-		const values: Edit = {
-			categoryId: numberOfPosted(postedCategory) || null,
-			newCategory: postedCategory === "new",
+		const values = postedValues(tx, form, {
+			category: postedCategory,
 			newCategoryName: postedNewCategoryName,
-			alwaysForMerchant: form.get("always") === "1",
-			alwaysWas: form.get("always_was") === "1",
-			merchantRuleWas: numberOfPosted(form.get("rule_category_was")) || null,
-			displayName: textOrNull(form.get("merchant")),
-			// A file in either note is drawn back as the saved note, or "" when there is none, as a browser posts an
-			// empty box (parseEdit reads a file as not posted), never as text. A null here would draw the note in note_was.
-			note: noteLeftAlone
-				? (tx.note ?? "")
-				: (form.get("note")?.toString() ?? null),
-			noteWas:
-				noteLeftAlone || form.get("note_was") instanceof File
-					? (tx.note ?? "")
-					: (form.get("note_was")?.toString() ?? null),
-			excluded: form.get("excluded") === "1",
-			excludedWas: form.has("excluded_was")
-				? form.get("excluded_was") === "1"
-				: undefined,
-			income: form.get("income") === "1",
-			incomeWas: form.get("income_was") === "1",
-			creditReviewed: form.get("creditReviewed") === "1",
-			creditReviewedWas: form.get("creditReviewed_was") === "1",
-			creditReviewedProvided:
-				form.get("creditReviewedVisible") === "1" || form.has("creditReviewed"),
 			refundOfId,
-			// SAFETY: the panel posts kind from its radio inputs, one per TRANSACTION_KINDS value (edit-panel.tsx), so it is an Edit["kind"].
-			kind: form.has("kind")
-				? (form.get("kind")?.toString() as Edit["kind"])
-				: tx.kind,
-			// SAFETY: kind_was is the panel's hidden copy of the kind it drew, a TRANSACTION_KINDS value or empty for a row with none (edit-panel.tsx).
-			kindWas: form.get("kind_was")?.toString() as Edit["kindWas"],
-			forPersonId: form.has("for_person_id")
-				? numberOfPosted(form.get("for_person_id")) || null
-				: tx.forPersonId,
-			forPersonIdWas: numberOfPosted(form.get("for_person_id_was")) || null,
-		};
+			noteLeftAlone,
+		});
 
 		// The rule the panel posted, named as it was: another tab may have set the store's rule since, and the
 		// save clears only the rule posted (saveEdit), so the hint must not name the rule the store has now.
-		const postedRuleName = values.alwaysWas
-			? await postedRuleCategoryName(c.env.DB, values.merchantRuleWas)
-			: undefined;
+		const postedRuleName = await postedRuleNamed(c.env.DB, values);
 
 		return renderList(c, today, filters, {
 			status: 422,

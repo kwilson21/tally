@@ -100,6 +100,11 @@ type SheetProps = {
 	 */
 	ruleCategoryName?: string;
 	/**
+	 * The sheet is drawn again after "Don't use this" (#1191): the Category part takes focus, so the heading it swaps in
+	 * does not (one autofocus, on the Category part).
+	 */
+	focusCategory?: boolean;
+	/**
 	 * The panel is already open and is drawn again where it is, so it isn't drawn arriving: Keep it,
 	 * after the delete question. A field's error and the question itself are known from the props.
 	 */
@@ -283,6 +288,9 @@ export function CategoryChoice({
 				"hx-include": "closest form",
 				"hx-target": "#edit-category",
 				"hx-select": "#edit-category",
+				// The answer also redraws the heading and the Name row (#1191): a withdrawn name leaves them. Morph keeps a Name row
+				// the person opened open (morphIgnore's `open`), and the heading gets its suggested style off as it changes.
+				"hx-select-oob": "#edit-title:outerMorph,#detail-name:outerMorph",
 				"hx-swap": "outerHTML",
 			}}
 		/>
@@ -462,6 +470,7 @@ export function EditSheet({
 	nameScope = "one",
 	jevCategories = false,
 	ruleCategoryName,
+	focusCategory = false,
 	still = false,
 }: SheetProps) {
 	const editHref = `/transactions/${tx.id}${back.includes("?") ? back.slice(back.indexOf("?")) : ""}`;
@@ -550,7 +559,8 @@ export function EditSheet({
 				tabindex={-1}
 				// Focused only so screen readers start here; it isn't a control, so no ring. While the sheet
 				// asks about a delete, the question takes the focus instead (one autofocus, or htmx picks the first).
-				autofocus={!deleteConfirm}
+				// A redraw after "Don't use this" leaves the focus on the Category part (focusCategory).
+				autofocus={!deleteConfirm && !focusCategory}
 				// Kept: a name a person typed can be one long unbroken token, so it alone may break inside a word (E, DESIGN.md).
 				class={`min-w-0 max-w-full wrap-anywhere font-serif text-3xl font-semibold tracking-tight outline-none ${tx.nameSuggested ? SUGGESTED_NAME_CLASS : ""}`}
 			>
@@ -717,6 +727,7 @@ export function EditSheet({
 								}
 							: undefined
 					}
+					focus={focusCategory}
 				/>
 				{cashValues && (
 					<>

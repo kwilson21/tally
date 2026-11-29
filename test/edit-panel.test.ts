@@ -815,6 +815,17 @@ describe("the edit panel draws the store lookup's line (#988)", () => {
 		expect(html).toContain("Don&#39;t use this for ");
 	});
 
+	it("the button redraws the heading and the Name row out of band as well (#1191)", async () => {
+		const id = await lineRow({ key: K1, confidence: 0.5 });
+		const html = (await get(`/transactions/${id}`)).html;
+
+		expect(html).toContain(
+			'hx-select-oob="#edit-title:outerMorph,#detail-name:outerMorph"',
+		);
+		expect(html.split('id="edit-title"').length - 1).toBe(1);
+		expect(html.split('id="detail-name"').length - 1).toBe(1);
+	});
+
 	it("no line when the source line is not Tally's guess", async () => {
 		const refused = await lineRow({ key: K1, confidence: 0.5, line: "k0" });
 		const filed = await lineRow({ key: K1, confidence: 0.5, filed: "jev" });
