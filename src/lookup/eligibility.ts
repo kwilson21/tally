@@ -227,14 +227,46 @@ export function jevOf(row: ReadRow): EligibilityRow["jev"] {
 }
 
 /**
- * The read: one batch over every transaction and the live rules, decided in TypeScript. `only` filters the output, by the
- * live lookup text of each key, after the read, so a key is never dropped because its stored text is stale.
+ * The read: one batch over transactions and the live rules, decided in TypeScript. When `only.lookupTexts` is given,
+ * resolves matching live `merchant_key`s first so stale `merchant_lookup_texts` rows are still found while avoiding
+ * transferring and hashing unrelated transaction rows.
  */
 export async function readEligibilityRows(
 	db: D1Database,
 	only?: { lookupTexts: string[] },
 ): Promise<ReadEligibilityRow[]> {
-	const batch = await db.batch([db.prepare(READ_SQL), db.prepare(RULES_SQL)]);
+	const wanted = only ? new Set(only.lookupTexts) : null;
+	let readStatement: D1PreparedStatement;
+
+	if (wanted) {
+		if (wanted.size === 0) return [];
+
+		const { results: distinctKeys } = await db
+			.prepare(
+				`SELECT DISTINCT ${merchantKeySql("t")} AS merchantKey FROM transactions t`,
+			)
+			.all<{ merchantKey: string }>();
+
+		const matchingKeys = distinctKeys
+			.map((row) => row.merchantKey)
+			.filter((key) => {
+				const text = lookupTextOf(key);
+
+				return text !== null && wanted.has(text);
+			});
+
+		if (matchingKeys.length === 0) return [];
+
+		readStatement = db
+			.prepare(
+				`${READ_SQL} WHERE ${merchantKeySql("t")} IN (SELECT value FROM json_each(?))`,
+			)
+			.bind(JSON.stringify(matchingKeys));
+	} else {
+		readStatement = db.prepare(READ_SQL);
+	}
+
+	const batch = await db.batch([readStatement, db.prepare(RULES_SQL)]);
 
 	// SAFETY: READ_SQL selects exactly the ReadRow columns, and RULES_SQL selects cleanedText, so each result has its shape.
 	const readRows = (batch[0]?.results ?? []) as ReadRow[];
@@ -255,8 +287,6 @@ export async function readEligibilityRows(
 
 		return known;
 	};
-
-	const wanted = only ? new Set(only.lookupTexts) : null;
 
 	const decided = await Promise.all(
 		readRows.map(async (row): Promise<ReadEligibilityRow | null> => {

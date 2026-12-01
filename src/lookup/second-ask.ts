@@ -203,11 +203,19 @@ export function secondAskPicks(
  */
 export async function readSecondAsk(
 	env: SortEnv,
-	{ turnId, bySync }: { turnId: string; bySync: boolean },
+	{
+		turnId,
+		bySync,
+		waitForTurn = false,
+	}: { turnId: string; bySync: boolean; waitForTurn?: boolean },
 ): Promise<SecondAskPlan | null> {
 	const db = env.DB;
 
-	if (!(await takeSortingTurn(db, turnId))) return null;
+	if (!(await takeSortingTurn(db, turnId))) {
+		if (waitForTurn) throw new Error("sorting turn taken");
+
+		return null;
+	}
 
 	try {
 		const switches = await readAiSwitches(db);
@@ -659,7 +667,7 @@ export async function runSecondAsk(
 	if (!apiKey) return;
 
 	const plan = await runStep("lookup-second-read", READ_STEP, () =>
-		readSecondAsk(env, { turnId, bySync }),
+		readSecondAsk(env, { turnId, bySync, waitForTurn: true }),
 	);
 
 	if (!plan) return;
