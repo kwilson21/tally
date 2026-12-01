@@ -1,8 +1,8 @@
 import * as Effect from "effect/Effect";
-import { PlaidBank } from "../machines/bank-request";
 import {
 	askLoginStillBroken,
 	LOGIN_CHECK_WAIT,
+	PlaidBank,
 	plaidBankFor,
 } from "./bank-request";
 import type { PlaidEnv } from "./client";
