@@ -88,7 +88,7 @@ describe("the Maybe card's three answers, in order (decision 156)", () => {
 
 		expect(html).toContain('hx-trigger="load"');
 		expect(html).toContain(
-			`hx-post="${PATH}/new-category?id=category-9&amp;skip=income-1"`,
+			`hx-get="${PATH}/new-category?id=category-9&amp;skip=income-1"`,
 		);
 		expect(html).not.toContain("Tally&#39;s suggestion");
 	});
