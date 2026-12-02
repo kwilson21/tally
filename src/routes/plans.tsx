@@ -6,6 +6,7 @@ import { type Context, Hono } from "hono";
 import type { Child } from "hono/jsx";
 import { actor } from "../actor";
 import { addressOf } from "../address";
+import { MAX_CENTS_PER_AMOUNT } from "../budget";
 import { householdToday, monthName, monthsBefore, shortDay } from "../dates";
 import { runWith } from "../db/database";
 import {
@@ -190,7 +191,7 @@ const PlanAmount = Schema.String.pipe(
 				return { say: "Enter an amount greater than $0." };
 			}
 
-			if (!Number.isSafeInteger(cents))
+			if (!Number.isSafeInteger(cents) || cents > MAX_CENTS_PER_AMOUNT)
 				return { say: "Enter a smaller amount in dollars and cents." };
 
 			return cents > 0

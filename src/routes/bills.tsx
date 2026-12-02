@@ -57,7 +57,11 @@ import {
 	shortMonthName,
 } from "../dates";
 import { amountRowsByBill } from "../db/bill-amounts";
-import { billPeriodMonth, paysPlanGroupSql } from "../db/counted-month";
+import {
+	billPeriodMonth,
+	paysBillGroupSql,
+	paysPlanGroupSql,
+} from "../db/counted-month";
 import {
 	isMerchantTextSql,
 	merchantColumnSql,
@@ -1326,10 +1330,7 @@ const shortDate = (date: string) =>
 
 /** The first date after `today` in the every-two-weeks series from `anchor` (anchor + 14k). */
 function nextTwoWeeksAfter(anchor: string, today: string): string {
-	const steps = Math.max(
-		0,
-		Math.floor((dayNumber(today) - dayNumber(anchor)) / 14) + 1,
-	);
+	const steps = Math.floor((dayNumber(today) - dayNumber(anchor)) / 14) + 1;
 
 	return dateOfDayNumber(dayNumber(anchor) + 14 * steps);
 }
@@ -1495,7 +1496,7 @@ async function foundCharges(
 	const charges = (
 		await db
 			.prepare(
-				`SELECT t.id AS transaction_id,t.date,t.amount_cents FROM transactions t WHERE t.date>=date(?,?) AND t.date<=date(?,?) AND t.is_split=0 AND t.flag_income=0 AND t.amount_cents>0 AND ${isMerchantTextSql("t")} AND NOT EXISTS(SELECT 1 FROM bill_payments bp WHERE bp.transaction_id=t.id AND bp.status='linked') AND NOT ${paysPlanGroupSql("t")} ORDER BY t.date,t.id`,
+				`SELECT t.id AS transaction_id,t.date,t.amount_cents FROM transactions t WHERE t.date>=date(?,?) AND t.date<=date(?,?) AND t.is_split=0 AND t.flag_income=0 AND t.amount_cents>0 AND ${isMerchantTextSql("t")} AND NOT ${paysBillGroupSql("t")} AND NOT ${paysPlanGroupSql("t")} ORDER BY t.date,t.id`,
 			)
 			.bind(
 				dues[0],
@@ -1670,7 +1671,7 @@ async function billPage(
 		// Stays raw: the picker's fragments (ownNameSql, merchantColumnSql, isMerchantTextSql, paysPlanGroupSql) and a correlated EXISTS.
 		candidates = (
 			await c.env.DB.prepare(
-				`SELECT t.id AS transaction_id,t.date,t.amount_cents,t.raw_name,COALESCE(${ownNameSql("t")}, ${merchantColumnSql("t", "display_name")}) AS display_name,t.excluded,CASE WHEN ${isMerchantTextSql("t")} THEN 1 ELSE 0 END AS sameMerchant,EXISTS(SELECT 1 FROM bill_payments dismissed WHERE dismissed.bill_id=? AND dismissed.period=? AND dismissed.transaction_id=t.id AND dismissed.status='dismissed' AND dismissed.matched_by='user') AS turnedAway FROM transactions t WHERE abs(julianday(t.date)-julianday(?))<=? AND t.is_split=0 AND t.flag_income=0 AND t.amount_cents>0 AND NOT EXISTS(SELECT 1 FROM bill_payments bp WHERE bp.transaction_id=t.id AND bp.status='linked') AND NOT ${paysPlanGroupSql("t")} ORDER BY turnedAway, sameMerchant DESC, abs(t.amount_cents-?), abs(julianday(t.date)-julianday(?)), t.id`,
+				`SELECT t.id AS transaction_id,t.date,t.amount_cents,t.raw_name,COALESCE(${ownNameSql("t")}, ${merchantColumnSql("t", "display_name")}) AS display_name,t.excluded,CASE WHEN ${isMerchantTextSql("t")} THEN 1 ELSE 0 END AS sameMerchant,EXISTS(SELECT 1 FROM bill_payments dismissed WHERE dismissed.bill_id=? AND dismissed.period=? AND dismissed.transaction_id=t.id AND dismissed.status='dismissed' AND dismissed.matched_by='user') AS turnedAway FROM transactions t WHERE abs(julianday(t.date)-julianday(?))<=? AND t.is_split=0 AND t.flag_income=0 AND t.amount_cents>0 AND NOT ${paysBillGroupSql("t")} AND NOT ${paysPlanGroupSql("t")} ORDER BY turnedAway, sameMerchant DESC, abs(t.amount_cents-?), abs(julianday(t.date)-julianday(?)), t.id`,
 			)
 				.bind(
 					...merchantTextArgs(bill),

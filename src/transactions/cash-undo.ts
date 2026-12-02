@@ -214,9 +214,12 @@ export async function restoreCashDelete(db: D1Database, token: string) {
 					FROM source CROSS JOIN maximum
 				)
 				SELECT json_extract(payments.value, '$.bill_name') AS name FROM json_each(?) AS payments
-				WHERE json_extract(payments.value, '$.status') = 'linked' AND EXISTS (SELECT 1 FROM bill_payments WHERE transaction_id=COALESCE(
-					(SELECT new_id FROM targets WHERE old_id=CAST(json_extract(payments.value, '$.transaction_id') AS INTEGER)),
-					CAST(json_extract(payments.value, '$.transaction_id') AS INTEGER)) AND status='linked')`,
+				WHERE json_extract(payments.value, '$.status') = 'linked' AND (
+					NOT EXISTS (SELECT 1 FROM bills WHERE id = CAST(json_extract(payments.value, '$.bill_id') AS INTEGER))
+					OR EXISTS (SELECT 1 FROM bill_payments WHERE transaction_id=COALESCE(
+						(SELECT new_id FROM targets WHERE old_id=CAST(json_extract(payments.value, '$.transaction_id') AS INTEGER)),
+						CAST(json_extract(payments.value, '$.transaction_id') AS INTEGER)) AND status='linked')
+				)`,
 			)
 			.bind(
 				JSON.stringify([transaction, ...snapshot.parts]),
@@ -295,8 +298,8 @@ export async function restoreCashDelete(db: D1Database, token: string) {
 										: jsonColumn(column, "payments."),
 								)
 								.join(",")}
-						 FROM json_each(?) AS payments WHERE (json_extract(value, '$.status') != 'linked' OR
-						 NOT EXISTS (SELECT 1 FROM bill_payments WHERE transaction_id=COALESCE(
+						 FROM json_each(?) AS payments WHERE EXISTS (SELECT 1 FROM bills WHERE id = CAST(json_extract(payments.value, '$.bill_id') AS INTEGER))
+						 AND (json_extract(value, '$.status') != 'linked' OR NOT EXISTS (SELECT 1 FROM bill_payments WHERE transaction_id=COALESCE(
 							(SELECT new_id FROM targets WHERE old_id=json_extract(payments.value, '$.transaction_id')),
 							json_extract(payments.value, '$.transaction_id')) AND status='linked'))
 						 AND EXISTS (SELECT 1 FROM cash_delete_holds WHERE token=? AND restore_marker=?)`,
@@ -374,34 +377,11 @@ export async function restoreCashDelete(db: D1Database, token: string) {
 
 		if (results[0]?.meta.changes !== 1) return null;
 
-		// Stays raw: a CTE with json_each and a ROW_NUMBER window over the restored rows.
-		const restoredLinks = new Set(
-			(
-				await db
-					.prepare(
-						`WITH targets AS (
-							SELECT CAST(json_extract(value, '$.id') AS INTEGER) AS old_id,
-								(SELECT MAX(id) FROM transactions) - (SELECT COUNT(*) FROM json_each(?)) + ROW_NUMBER() OVER (ORDER BY CAST(json_extract(value, '$.id') AS INTEGER)) AS new_id
-							FROM json_each(?)
-						)
-						SELECT id, refund_of_id FROM transactions WHERE id IN (
-							SELECT COALESCE((SELECT new_id FROM targets WHERE old_id=json_extract(value, '$.row_id')), json_extract(value, '$.row_id')) FROM json_each(?)
-						)`,
-					)
-					.bind(
-						JSON.stringify(targets),
-						JSON.stringify(targets),
-						JSON.stringify(links),
-					)
-					.all<{ id: number; refund_of_id: number | null }>()
-			).results
-				.filter((row) => row.refund_of_id !== null)
-				.map((row) => `${row.id}:${row.refund_of_id}`),
-		);
+		const lastInsertedId = Number(results[1]?.meta.last_row_id);
 
 		const mappedId = (id: number) =>
 			targets.some((row) => Number(row.id) === id)
-				? Number(results[1]?.meta.last_row_id) -
+				? lastInsertedId -
 					targets.length +
 					targets
 						.map((row) => Number(row.id))
@@ -409,6 +389,22 @@ export async function restoreCashDelete(db: D1Database, token: string) {
 						.indexOf(id) +
 					1
 				: id;
+
+		// Query the exact inserted IDs (from results[1].meta.last_row_id) rather than re-reading MAX(id) post-batch.
+		const restoredRowIds = links.map((link) => mappedId(link.row_id));
+
+		const restoredLinks = new Set(
+			(
+				await db
+					.prepare(
+						"SELECT id, refund_of_id FROM transactions WHERE id IN (SELECT value FROM json_each(?))",
+					)
+					.bind(JSON.stringify(restoredRowIds))
+					.all<{ id: number; refund_of_id: number | null }>()
+			).results
+				.filter((row) => row.refund_of_id !== null)
+				.map((row) => `${row.id}:${row.refund_of_id}`),
+		);
 
 		for (const link of links)
 			if (

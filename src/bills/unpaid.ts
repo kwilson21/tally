@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import { isRealMonth } from "../dates";
 import { occurrenceAmountSql } from "../db/bill-amounts";
-import { occurrenceMonthSql } from "../db/counted-month";
+import { occurrenceMonthSql, paysBillGroupSql } from "../db/counted-month";
 import { readStoredWith } from "../db/stored-shape";
 import { BILL_AMOUNT_TOLERANCE_PERCENT } from "./status";
 
@@ -102,7 +102,7 @@ export const occurrenceUnpaidSql = (billId: string, period: string) =>
  * the month is still unpaid, so the INSERT itself refuses a Paid month (decision 101) and two open pickers can't
  * both link past 90%.
  */
-export const linkPaymentSql = `INSERT OR IGNORE INTO bill_payments(bill_id,period,transaction_id,matched_by,status) SELECT ?1,?2,?3,'user','linked' WHERE EXISTS(SELECT 1 FROM transactions WHERE id=?3 AND is_split=0 AND flag_income=0 AND amount_cents>0 AND abs(julianday(date)-julianday(?4))<=?5) AND ${occurrenceUnpaidSql("?1", "?2")}`;
+export const linkPaymentSql = `INSERT OR IGNORE INTO bill_payments(bill_id,period,transaction_id,matched_by,status) SELECT ?1,?2,?3,'user','linked' WHERE EXISTS(SELECT 1 FROM transactions WHERE id=?3 AND is_split=0 AND flag_income=0 AND amount_cents>0 AND abs(julianday(date)-julianday(?4))<=?5 AND NOT ${paysBillGroupSql("transactions")}) AND ${occurrenceUnpaidSql("?1", "?2")}`;
 
 /**
  * SQL for the bills in a stored split_removed_bills value (`column`) that are still unpaid, as the same JSON, or

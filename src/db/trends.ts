@@ -64,28 +64,32 @@ export async function loadTrends(
 
 	// db.batch()'s return type is D1Result[], so the destructured elements are possibly undefined to
 	// noUncheckedIndexedAccess; the list below guarantees all five.
-	// SAFETY: the batch below lists exactly these five statements in this order, so its results are the five D1Results typed here.
-	const [categories, amounts, spend, same, first] = (await db.batch([
-		db.prepare(
-			"SELECT id, name, icon, color, archived FROM categories ORDER BY sort_order, name",
-		),
-		db.prepare(
-			"SELECT category_id AS categoryId, effective_month AS effectiveMonth, amount_cents AS amountCents FROM budget_amounts",
-		),
-		db.prepare(TREND_SPEND_SQL).bind(from, days.month, `${from}-01`),
-		// Last month's days by the date a transaction is dated: one that counts in last month but is
-		// dated this month (a late bill's payment) wasn't spent by this time last month.
-		db
-			.prepare(
-				`SELECT ${COUNTED_CATEGORY} AS categoryId, SUM(t.amount_cents) AS cents
+	// SAFETY: the batch below lists exactly these six statements in this order, so its results are the six D1Results typed here.
+	const [categories, amounts, spend, same, first, archivePeriods] =
+		(await db.batch([
+			db.prepare(
+				"SELECT id, name, icon, color, archived FROM categories ORDER BY sort_order, name",
+			),
+			db.prepare(
+				"SELECT category_id AS categoryId, effective_month AS effectiveMonth, amount_cents AS amountCents FROM budget_amounts",
+			),
+			db.prepare(TREND_SPEND_SQL).bind(from, days.month, `${from}-01`),
+			// Last month's days by the date a transaction is dated: one that counts in last month but is
+			// dated this month (a late bill's payment) wasn't spent by this time last month.
+			db
+				.prepare(
+					`SELECT ${COUNTED_CATEGORY} AS categoryId, SUM(t.amount_cents) AS cents
 				 FROM transactions t
 				 ${COUNTED_JOINS}
 				 WHERE ${COUNTED_SPENDING} AND ${COUNTED_MONTH} = ?1 AND t.date >= ?2 AND t.date <= ?3
 				 GROUP BY categoryId`,
-			)
-			.bind(days.lastMonth, `${days.lastMonth}-01`, days.lastThrough),
-		db.prepare("SELECT MIN(date) AS first FROM transactions"),
-	])) as [D1Result, D1Result, D1Result, D1Result, D1Result];
+				)
+				.bind(days.lastMonth, `${days.lastMonth}-01`, days.lastThrough),
+			db.prepare("SELECT MIN(date) AS first FROM transactions"),
+			db.prepare(
+				"SELECT category_id AS categoryId, archived_on AS archivedOn, restored_on AS restoredOn FROM category_archive_periods",
+			),
+		])) as [D1Result, D1Result, D1Result, D1Result, D1Result, D1Result];
 
 	// SAFETY: each results array is what its statement above selects (its column aliases give the row shape), and MIN(date) returns one row.
 	return {
@@ -100,5 +104,10 @@ export async function loadTrends(
 		amounts: amounts.results as BudgetAmount[],
 		spend: spend.results as MonthSpend[],
 		sameDays: same.results as { categoryId: number | null; cents: number }[],
+		archivePeriods: archivePeriods.results as {
+			categoryId: number;
+			archivedOn: string;
+			restoredOn: string | null;
+		}[],
 	};
 }

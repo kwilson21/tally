@@ -1,7 +1,10 @@
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import { getTransaction } from "../src/db/transactions";
+import { seedMerchant } from "./helpers/merchants";
 import {
 	CLEAR_COLUMNS,
+	GROCERIES,
 	K1,
 	LINE,
 	lineRow,
@@ -58,6 +61,10 @@ async function nameStoreAndTransaction(id: number) {
 }
 
 const GUESS_CHANGED = "That guess has changed, so nothing was dropped.";
+
+// The name Tally guessed for the store and waits on (#1191), and a name a person already chose for it.
+const WAITING = "Taqueria Lupita Main St";
+const CHOSEN = "Lupita Own Name";
 
 // The bank now names another store for the row, while the old store's line is what the row was asked with.
 const moveToOther = (id: number) =>
@@ -232,12 +239,12 @@ describe("Don't use this in the edit panel (#988)", () => {
 
 	const route = (id: number) => `/transactions/${id}/lookup-line/dont-use`;
 
-	it("answers with #edit-category alone, no guess line, focus on it, and the toast", async () => {
+	it("answers with the whole sheet, #edit-category in it with no guess line, focus on it, and the toast", async () => {
 		const id = await lineRow({ key: K1, confidence: 0.5 });
 		const { res, html } = await post(route(id), { back: "/transactions" });
 
 		expect(res.status).toBe(200);
-		expect(html.trimStart().startsWith('<div id="edit-category"')).toBe(true);
+		expect(html).toContain('<div id="edit-category"');
 		expect(html).toContain("autofocus");
 		expect(html).toContain('tabindex="-1"');
 		expect(html).not.toContain("From the web");
@@ -292,7 +299,7 @@ describe("Don't use this in the edit panel (#988)", () => {
 
 		const { res, html } = await post(route(id), { back: "/transactions" });
 
-		expect(html.trimStart().startsWith('<div id="edit-category"')).toBe(true);
+		expect(html).toContain('<div id="edit-category"');
 		expect(trigger(res).toast).toEqual({
 			message: GUESS_CHANGED,
 			type: "info",
@@ -305,7 +312,7 @@ describe("Don't use this in the edit panel (#988)", () => {
 		expect(await guessAndAnswer(id)).toEqual(before);
 	});
 
-	it("a refusal redraws #edit-category with the info toast", async () => {
+	it("a refusal redraws the sheet with the info toast", async () => {
 		const id = await lineRow({ key: K1, confidence: 0.5 });
 		await env.DB.prepare(
 			"UPDATE merchant_lookups SET status = 'pending' WHERE lookup_text = ?",
@@ -315,10 +322,146 @@ describe("Don't use this in the edit panel (#988)", () => {
 
 		const { res, html } = await post(route(id), { back: "/transactions" });
 
-		expect(html.trimStart().startsWith('<div id="edit-category"')).toBe(true);
+		expect(html).toContain('<div id="edit-category"');
 		expect(trigger(res).toast).toEqual({
 			message: "That line is already gone.",
 			type: "info",
 		});
+	});
+});
+
+// #1191: "Don't use this" also redraws the edit panel's heading and Name row, so a withdrawn name is not left on screen.
+describe("Don't use this redraws the edit panel's name parts (#1191)", () => {
+	useLineFixture();
+
+	const route = (id: number) => `/transactions/${id}/lookup-line/dont-use`;
+
+	// A store with its line-backed guess and a name Tally guessed for it that is still waiting.
+	async function withWaitingName() {
+		const id = await lineRow({ key: K1, confidence: 0.5 });
+		await seedMerchant(env.DB, {
+			key: K1,
+			status: "pending",
+			names: [WAITING],
+		});
+
+		return id;
+	}
+
+	// The text of the heading the answer draws, as the page would show it.
+	const headingIn = (html: string) =>
+		html.match(/id="edit-title"[^>]*>([^<]*)/)?.[1]?.trim();
+
+	const countOf = (html: string, needle: string) =>
+		html.split(needle).length - 1;
+
+	const headingOf = async (id: number) =>
+		(await getTransaction(env.DB, id))?.displayName;
+
+	it("draws the heading and the Name row without the withdrawn name", async () => {
+		const id = await withWaitingName();
+		expect(await headingOf(id)).toBe(WAITING);
+
+		const { html } = await post(route(id), { back: "/transactions" });
+		const after = await headingOf(id);
+
+		expect(after).not.toBe(WAITING);
+		expect(headingIn(html)).toBe(after);
+		expect(html).toContain('id="detail-name"');
+		expect(html).not.toContain(WAITING);
+		expect(countOf(html, 'id="edit-category"')).toBe(1);
+	});
+
+	it("keeps a posted category, note and own name in the redrawn sheet", async () => {
+		const id = await withWaitingName();
+
+		const { html } = await post(route(id), {
+			back: "/transactions",
+			category: String(GROCERIES),
+			note: "Kept note",
+			merchant: "Our own name",
+		});
+
+		const chip = html
+			.match(/<input[^>]*>/g)
+			?.find(
+				(tag) =>
+					tag.includes('name="category"') &&
+					tag.includes(`value="${GROCERIES}"`),
+			);
+
+		expect(chip).toContain("checked");
+		expect(html).toContain("Kept note");
+		expect(html).toContain('value="Our own name"');
+	});
+
+	it("drops a posted pick of the withdrawn name: nothing is picked and the Name row is not forced open", async () => {
+		const id = await withWaitingName();
+
+		const { html } = await post(route(id), {
+			back: "/transactions",
+			name_pick: `s:${WAITING}`,
+		});
+
+		// The Name row's own <details> tag, split into attributes: `open` is a bare attribute DetailRow draws when a pick
+		// forces the row open (open={Boolean(errors.merchant || namePick)}), so it must be absent from that tag exactly.
+		const row = html.match(/<details\b[^>]*\bid="detail-name"[^>]*>/)?.[0];
+
+		expect(row).toBeDefined();
+		// Hono draws the open attribute as open="" when it is set, so the attribute is matched by its name, not as a token.
+		expect(row).not.toMatch(/\sopen(=|\s|>)/);
+		// NameChoices draws a radio per offered name, valued by pickValue (`s:<name>`); the withdrawn name is no longer one.
+		expect(html).not.toContain(`value="s:${WAITING}"`);
+
+		const checkedNames = (html.match(/<input[^>]*>/g) ?? []).filter(
+			(tag) => tag.includes('value="s:') && /\schecked(=|\s|>)/.test(tag),
+		);
+
+		expect(checkedNames).toEqual([]);
+	});
+
+	it("with no waiting name, the heading and the Name row keep what they showed", async () => {
+		const id = await lineRow({ key: K1, confidence: 0.5 });
+		const before = await headingOf(id);
+
+		const { html } = await post(route(id), { back: "/transactions" });
+
+		expect(headingIn(html)).toBe(before);
+		expect(html).toContain('id="detail-name"');
+	});
+
+	it("a name a person already chose stays in the heading and the Name row", async () => {
+		const id = await lineRow({ key: K1, confidence: 0.5 });
+		await seedMerchant(env.DB, {
+			key: K1,
+			status: "accepted",
+			displayName: CHOSEN,
+		});
+
+		const { html } = await post(route(id), { back: "/transactions" });
+
+		expect(headingIn(html)).toBe(CHOSEN);
+		expect(html).toContain(CHOSEN);
+	});
+
+	it("a refused press keeps the waiting name on the heading", async () => {
+		const id = await withWaitingName();
+		await env.DB.prepare(
+			"UPDATE merchant_lookups SET status = 'pending' WHERE lookup_text = ?",
+		)
+			.bind(TEXT)
+			.run();
+
+		const { html } = await post(route(id), { back: "/transactions" });
+
+		expect(headingIn(html)).toBe(WAITING);
+	});
+
+	it("draws exactly one autofocus, on the Category part", async () => {
+		const id = await withWaitingName();
+		const { html } = await post(route(id), { back: "/transactions" });
+
+		expect(countOf(html, "autofocus")).toBe(1);
+		expect(html).toMatch(/<div id="edit-category"[^>]*autofocus/);
 	});
 });
