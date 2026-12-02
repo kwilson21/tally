@@ -9,7 +9,7 @@
 	},
 	"scripts": {
 		"build:css": "tailwindcss -i ./src/styles/app.css -o ./public/assets/app.css --minify",
-		"build:vendor": "mkdir -p public/vendor && node scripts/patch-htmx.mjs && cp node_modules/html2canvas/dist/html2canvas.min.js public/vendor/html2canvas.min.js",
+		"build:vendor": "mkdir -p public/vendor && node scripts/patch-htmx.mjs",
 		"build": "pnpm run build:vendor && pnpm run build:css",
 		"dev": "cf dev",
 		"cf-typegen": "cf workers types",

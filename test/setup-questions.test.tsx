@@ -26,9 +26,9 @@ import { itemAt } from "./helpers/present";
 // fields and answer rules as the question page (src/routes/first-page.tsx reads these fields and values).
 
 /** Anything the views return: a JSX element is drawn to its markup by `String`. */
-type Drawn = { toString(): string };
+type Drawn = { toString(): string } | null;
 
-const html = (node: Drawn) => String(node).replaceAll("&#39;", "'");
+const html = (node: Drawn) => String(node ?? "").replaceAll("&#39;", "'");
 
 /** Every form on the screen: its opening tag's attributes and its inner markup. */
 const formsOf = (markup: string) =>

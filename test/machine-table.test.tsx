@@ -102,7 +102,11 @@ function tablesOf(html: string) {
 const lines = (
 	groups: {
 		title: string;
-		rows: { from: string; to: string; description: string }[];
+		rows: {
+			from: string | undefined;
+			to: string | undefined;
+			description: string | undefined;
+		}[];
 	}[],
 ) =>
 	groups
@@ -242,7 +246,7 @@ describe("MachineTable", () => {
 			ok: {
 				...states.ok,
 				on: Object.fromEntries(
-					Object.entries(states.ok.on ?? {}).filter(
+					Object.entries(states.ok?.on ?? {}).filter(
 						([event]) => event !== "LOGIN_BROKEN",
 					),
 				),

@@ -111,12 +111,13 @@
 	// Radios with one name in one form are one group; an unnamed radio is a group of its own. A group is one stop,
 	// where its first radio is: its checked radio, or that first radio when none is checked.
 	const sameGroup = (a, b) =>
-		a === b ||
-		(a.type === "radio" &&
-			b.type === "radio" &&
-			a.name !== "" &&
-			a.name === b.name &&
-			a.form === b.form);
+		Boolean(a && b) &&
+		(a === b ||
+			(a.type === "radio" &&
+				b.type === "radio" &&
+				a.name !== "" &&
+				a.name === b.name &&
+				a.form === b.form));
 
 	function oneStopPerGroup(stops) {
 		const kept = [];

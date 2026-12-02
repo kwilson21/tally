@@ -67,7 +67,7 @@ describe("the Name row's choices carry the class that opens the Rename list", ()
 		NameChoices({
 			id: "name",
 			names: ["Blue Bottle Coffee"],
-			source: "guess",
+			source: "tally",
 			tidied: "Blue bottle cof",
 			rawName: "SQ *BLUE BOTTLE COF 0412",
 			rename,
@@ -96,7 +96,7 @@ describe("the Name row's choices carry the class that opens the Rename list", ()
 				id: "merchant",
 				radioName: "name_pick_settings",
 				names: ["Blue Bottle Coffee"],
-				source: "guess",
+				source: "tally",
 				tidied: "Blue bottle cof",
 			}),
 		);
@@ -117,7 +117,7 @@ describe("the re-guess note follows the edit form's controls", () => {
 			NameChoices({
 				id: "name",
 				names: ["Blue Bottle Coffee"],
-				source: "guess",
+				source: "tally",
 				tidied: "Blue bottle cof",
 				rawName: "SQ *BLUE BOTTLE COF 0412",
 				rename: facts,
@@ -257,7 +257,7 @@ describe("the Name row marks the row's own name, so picking it folds the note", 
 			NameChoices({
 				id: "name",
 				names: ["Blue Bottle Coffee", "Blue Bottle"],
-				source: "guess",
+				source: "tally",
 				tidied: "Blue bottle cof",
 				rawName: "SQ *BLUE BOTTLE COF 0412",
 				ownName,

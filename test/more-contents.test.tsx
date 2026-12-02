@@ -235,6 +235,7 @@ describe("More's Accounts count with Apple Card (#766)", () => {
 		balanceOn: string | null;
 		removedAt: string | null;
 	}) => ({
+		id: 1,
 		balanceCents: 0,
 		balanceOn: fields.balanceOn,
 		uploadedOn: TODAY,
