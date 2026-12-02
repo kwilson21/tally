@@ -2,15 +2,15 @@ import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vitest";
 import {
-	bankRequestMachine,
+	askBank,
+	askLoginStillBroken,
 	PlaidBank,
 	PlaidRefused,
-} from "../src/machines/bank-request";
-import { askBank, askLoginStillBroken } from "../src/plaid/bank-request";
+} from "../src/plaid/bank-request";
 import type { ConnectionState } from "../src/plaid/item-store";
 
-// The bank requests as stories (decisions 187, 206 style 2, 210): each row is the state the bank was in, what the
-// person asked, what Plaid answered, and where the bank lands. Plaid here is a stand-in; nothing touches a database.
+// The bank requests as stories: each row is the state the bank was in, what the person asked, what Plaid answered,
+// and where the bank lands. Plaid here is a stand-in; nothing touches a database.
 
 type Plaid = "agrees" | "refuses";
 
@@ -107,12 +107,6 @@ describe("a disconnected bank", () => {
 			});
 		},
 	);
-
-	it("is the machine's final state", () => {
-		expect(bankRequestMachine.config.states?.disconnected).toEqual({
-			type: "final",
-		});
-	});
 });
 
 // The login check (#1192, decision 245): the sync and the Plaid webhook ask whether a login error still stands. Where
@@ -161,17 +155,5 @@ describe("the login check", () => {
 			stillBroken: true,
 			asked: ["login"],
 		});
-	});
-
-	it("has a login-check request in every live state, which waits for Plaid", () => {
-		for (const state of LIVE) {
-			expect(bankRequestMachine.config.states?.[state]).toMatchObject({
-				on: {
-					LOGIN_ERROR: {
-						target: "asking_plaid_whether_the_login_is_still_broken",
-					},
-				},
-			});
-		}
 	});
 });

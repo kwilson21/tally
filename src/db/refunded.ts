@@ -123,6 +123,24 @@ export function unlinkOverRefundedSql(guard: string) {
 }
 
 /**
+ * Page-level version of unlinkOverRefundedSql: unlinks over-refunded links for any purchase touched by a JSON array
+ * of Plaid transaction ids (`json_each(?)`) in a single statement, avoiding one statement per row during Plaid sync.
+ * Binds the JSON array of Plaid ids twice, then whatever `guard` binds.
+ */
+export function unlinkOverRefundedManySql(guard: string) {
+	return `UPDATE transactions SET refund_of_id = NULL
+		WHERE id IN (
+			SELECT r.id FROM transactions r JOIN transactions p ON p.id = r.refund_of_id
+			WHERE ${counts("r")}
+				AND (p.plaid_transaction_id IN (SELECT value FROM json_each(?))
+					OR p.id IN (SELECT t.refund_of_id FROM transactions t WHERE t.plaid_transaction_id IN (SELECT value FROM json_each(?))))
+				AND (SELECT SUM(ABS(o.amount_cents)) FROM transactions o
+					WHERE o.refund_of_id = r.refund_of_id AND ${counts("o")}
+						AND (o.date < r.date OR (o.date = r.date AND o.id <= r.id))) > p.amount_cents
+		) AND ${guard}`;
+}
+
+/**
  * A statement for when a split refund's parent is about to count, or have its parts count, from its own
  * link: a split is removed, or replaced by new parts that take the link. The parent's link may be stale,
  * since the bank trimmed some of its parts or a person moved them (the parent keeps its link while they

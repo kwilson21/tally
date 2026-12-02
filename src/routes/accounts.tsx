@@ -42,11 +42,10 @@ import {
 import { readAtEdge, readText } from "../edge";
 import { RowId } from "../edge-kinds";
 import { hxTrigger } from "../htmx";
-import { PlaidBank } from "../machines/bank-request";
 import { toCents } from "../money";
 import { netWorthView } from "../net-worth";
 import { afterSyncSteps } from "../plaid/after-sync";
-import { askBank, plaidBankFor } from "../plaid/bank-request";
+import { askBank, PlaidBank, plaidBankFor } from "../plaid/bank-request";
 import type { PlaidEnv } from "../plaid/client";
 import { disconnectStatement, readConnection } from "../plaid/item-store";
 import { sortAfterSync } from "../plaid/sort-after-sync";

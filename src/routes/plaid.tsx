@@ -14,8 +14,7 @@ import { plaidItems } from "../db/schema";
 import { readAtEdge } from "../edge";
 import { RowId } from "../edge-kinds";
 import { hxTrigger } from "../htmx";
-import { PlaidBank } from "../machines/bank-request";
-import { askBank, plaidBankFor } from "../plaid/bank-request";
+import { askBank, PlaidBank, plaidBankFor } from "../plaid/bank-request";
 import {
 	createLinkToken,
 	exchangePublicToken,

@@ -247,6 +247,29 @@ const STATEMENTS = [
 	 AND EXISTS (SELECT 1 FROM transactions AS p, transactions AS t
 		WHERE p.id = ${PENDING} AND t.id = ${POSTED}
 		AND (${LOG_PERSON_PICK} OR ${LOG_JEV_PICK} OR ${LOG_SPLIT_CATEGORY}))`,
+	// Jev's unsure transfer score goes before the exclusions below: a copied exclusion would otherwise look like
+	// the posted row's own answer, and the score would be lost (#309).
+	`UPDATE transactions SET transfer_confidence = p.transfer_confidence
+	 ${FROM_PENDING} AND p.transfer_confidence IS NOT NULL AND p.amount_cents = ?3
+	 AND NOT ${hasAnswerSql(
+			"transactions.excluded_source = 'user'",
+			"transactions.excluded_source = 'jev' OR transactions.transfer_confidence IS NOT NULL",
+		)}`,
+	// Exclusion, with the flags it came with. Runs before the category pick below so picked_credit_review sees the merged exclusion.
+	`UPDATE transactions SET excluded = p.excluded, excluded_source = 'user',
+		flag_transfer = p.flag_transfer, flag_reimbursement = p.flag_reimbursement
+	 ${FROM_PENDING} AND p.excluded_source = 'user' AND COALESCE(transactions.excluded_source, '') != 'user'`,
+	// A person's income choice and credit review on the pending row, copied onto the posted row in one statement. Each
+	// column is decided from the posted row's values before the statement (SQLite's SET reads the old row), so a copy of
+	// one never changes whether the other is taken, and a person's own choice or review on the posted row stands. Runs
+	// before the category pick below so picked_credit_review (migration 0076) sees the merged income and review columns
+	// instead of firing first and blocking INCOME_TAKEN.
+	`UPDATE transactions SET
+		flag_income = CASE WHEN ${INCOME_TAKEN} THEN p.flag_income ELSE transactions.flag_income END,
+		income_source = CASE WHEN ${INCOME_TAKEN} THEN 'user' ELSE transactions.income_source END,
+		credit_reviewed = CASE WHEN ${REVIEW_TAKEN} THEN p.credit_reviewed ELSE transactions.credit_reviewed END,
+		credit_reviewed_by = CASE WHEN ${REVIEW_TAKEN} THEN p.credit_reviewed_by ELSE transactions.credit_reviewed_by END
+	 ${FROM_PENDING} AND (${INCOME_TAKEN} OR ${REVIEW_TAKEN})`,
 	// Category: a person's pick on the pending row wins over anything but a person's pick on the posted one.
 	`UPDATE transactions SET category_id = p.category_id, category_source = 'user', category_confidence = NULL
 	 ${FROM_PENDING} AND ${personPickMoves("transactions")}`,
@@ -272,27 +295,6 @@ const STATEMENTS = [
 		for_person_guessed = CASE WHEN ${PERSON_TAKEN} THEN p.for_person_guessed ELSE transactions.for_person_guessed END,
 		for_person_cleared = CASE WHEN ${PERSON_TAKEN} THEN p.for_person_cleared ELSE transactions.for_person_cleared END
 	 ${FROM_PENDING} AND (p.kind IS NOT NULL OR p.for_person_id IS NOT NULL OR p.details_asked = 1 OR p.kind_cleared = 1 OR p.for_person_cleared = 1 OR p.note_state != 'unasked')`,
-	// Jev's unsure transfer score goes before the exclusions below: a copied exclusion would otherwise look like
-	// the posted row's own answer, and the score would be lost (#309).
-	`UPDATE transactions SET transfer_confidence = p.transfer_confidence
-	 ${FROM_PENDING} AND p.transfer_confidence IS NOT NULL AND p.amount_cents = ?3
-	 AND NOT ${hasAnswerSql(
-			"transactions.excluded_source = 'user'",
-			"transactions.excluded_source = 'jev' OR transactions.transfer_confidence IS NOT NULL",
-		)}`,
-	// Exclusion, with the flags it came with.
-	`UPDATE transactions SET excluded = p.excluded, excluded_source = 'user',
-		flag_transfer = p.flag_transfer, flag_reimbursement = p.flag_reimbursement
-	 ${FROM_PENDING} AND p.excluded_source = 'user' AND COALESCE(transactions.excluded_source, '') != 'user'`,
-	// A person's income choice and credit review on the pending row, copied onto the posted row in one statement. Each
-	// column is decided from the posted row's values before the statement (SQLite's SET reads the old row), so a copy of
-	// one never changes whether the other is taken, and a person's own choice or review on the posted row stands.
-	`UPDATE transactions SET
-		flag_income = CASE WHEN ${INCOME_TAKEN} THEN p.flag_income ELSE transactions.flag_income END,
-		income_source = CASE WHEN ${INCOME_TAKEN} THEN 'user' ELSE transactions.income_source END,
-		credit_reviewed = CASE WHEN ${REVIEW_TAKEN} THEN p.credit_reviewed ELSE transactions.credit_reviewed END,
-		credit_reviewed_by = CASE WHEN ${REVIEW_TAKEN} THEN p.credit_reviewed_by ELSE transactions.credit_reviewed_by END
-	 ${FROM_PENDING} AND (${INCOME_TAKEN} OR ${REVIEW_TAKEN})`,
 	// A name a person gave the pending row alone clears Tally's answer on the posted row, which was made for the old
 	// name, so the night run asks again with it. Only Jev's pick and an empty category (an unsure answer included):
 	// a person's pick and a merchant rule's stay. Only where Jev can be asked about the posted row and the pending
@@ -361,12 +363,13 @@ const STATEMENTS = [
 	`UPDATE transactions SET income_maybe_declined = MAX(transactions.income_maybe_declined, p.income_maybe_declined),
 		transfer_maybe_declined = MAX(transactions.transfer_maybe_declined, p.transfer_maybe_declined)
 	 ${FROM_PENDING} AND (p.income_maybe_declined = 1 OR p.transfer_maybe_declined = 1)`,
-	// A bill payment (and a dismissal) moves, unless the posted row already pays a bill or a planned expense (a payment pays
-	// one of them, never both: migration 0053's triggers would refuse the move, so it is checked here first).
+	// A bill payment (and a dismissal) moves, unless the posted row's payment group already pays a bill or a planned
+	// expense (a payment group pays at most one bill or plan; migration 0053's triggers would refuse a bill+plan clash,
+	// and checking POSTED_GROUP avoids attaching a bill to a split parent whose part already pays a bill).
 	`UPDATE bill_payments SET transaction_id = ${POSTED}
 	 WHERE transaction_id = ${PENDING} AND ${READY}
 	 AND (status = 'dismissed' OR (NOT EXISTS (
-	 SELECT 1 FROM bill_payments other WHERE other.transaction_id = ${POSTED} AND other.status = 'linked')
+	 SELECT 1 FROM bill_payments other WHERE other.transaction_id IN ${POSTED_GROUP} AND other.status = 'linked')
 	 AND NOT EXISTS (SELECT 1 FROM planned_expenses other WHERE other.transaction_id IN ${POSTED_GROUP})))`,
 	// A planned expense's payment moves the same way (spec section 5, every link moves to the posted row), unless the posted
 	// row already pays a bill or another plan. One on a pending part moves to the part KEEP_PLAN_PART picks. With no such part,

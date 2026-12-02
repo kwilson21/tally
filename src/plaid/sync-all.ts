@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import * as Effect from "effect/Effect";
 import { plaidItems } from "../db/schema";
@@ -116,8 +116,13 @@ export async function syncAllItems(
 
 		try {
 			// Claiming the attempt is one statement, so two overlapping manual syncs can't both win.
-			// The attempt is recorded before syncing, so a failed attempt still counts toward the minute.
+			// Skip rows currently locked by another sync so a busy webhook does not burn the manual 60s cooldown.
 			// The cooldown is a bound value, so the window's text is never built into the SQL.
+			const notLocked = or(
+				isNull(plaidItems.syncLockedUntil),
+				lt(plaidItems.syncLockedUntil, sql`datetime('now')`),
+			);
+
 			const claim = await drizzle(env.DB)
 				.update(plaidItems)
 				.set({ lastSyncAttemptAt: sql`datetime('now')` })
@@ -125,6 +130,7 @@ export async function syncAllItems(
 					respectCooldown
 						? and(
 								eq(plaidItems.id, item.id),
+								notLocked,
 								or(
 									isNull(plaidItems.lastSyncAttemptAt),
 									lte(
@@ -133,7 +139,7 @@ export async function syncAllItems(
 									),
 								),
 							)
-						: eq(plaidItems.id, item.id),
+						: and(eq(plaidItems.id, item.id), notLocked),
 				)
 				.run();
 

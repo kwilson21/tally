@@ -1,17 +1,10 @@
-// Runs one request about a bank through the bridged machine (src/machines/bank-request.ts; decisions 206 and 210):
-// the machine is restored at the bank's stored state, takes the request, waits for Plaid, and says where the bank
-// lands. Nothing here writes the bank's row: the caller saves the landing through src/plaid/item-store.ts.
-import { createEffectActor, send, waitFor } from "@xstate/effect";
+// Runs one Plaid request about a bank and decides where the bank lands. Nothing here writes the bank's row:
+// the caller saves the landing through src/plaid/item-store.ts.
+import * as Context from "effect/Context";
+import * as Data from "effect/Data";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
-import {
-	type BankOutcome,
-	bankRequestMachine,
-	type LiveBankState,
-	type PlaidBank,
-	PlaidRefused,
-} from "../machines/bank-request";
 import {
 	getItem,
 	type PlaidEnv,
@@ -22,13 +15,29 @@ import {
 import type { ConnectionState } from "./item-store";
 import { decryptToken } from "./token-crypto";
 
-/** How long a request waits for Plaid before it gives up, which leaves the bank as it was. */
-const PLAID_WAIT = "25 seconds";
+/** Plaid refused, reported a problem, or could not be reached. It carries nothing: what Plaid answered is logged where it is asked. */
+export class PlaidRefused extends Data.TaggedError("PlaidRefused") {}
+
+/** The two things a request asks Plaid, for the bank the request is about. */
+export class PlaidBank extends Context.Service<
+	PlaidBank,
+	{
+		/** Succeeds when Plaid reports no problem with the bank's login. */
+		readonly loginWorks: Effect.Effect<void, PlaidRefused>;
+		/** Succeeds once Plaid has let the bank go, or already had. */
+		readonly letGo: Effect.Effect<void, PlaidRefused>;
+	}
+>()("tally/plaid/PlaidBank") {}
+
+/** A bank's state while it is still connected. */
+export type LiveBankState = Exclude<ConnectionState, "disconnected">;
+
+/** How a request ended: Plaid agreed, Plaid did not, or the bank took no request (it is disconnected). */
+export type BankOutcome = "waiting" | "done" | "plaid_refused";
 
 /**
- * How long the login check waits: the Plaid client's own timeout plus a margin. The client gives up first, so a
- * late answer is the client's to judge (it is taken up to its timeout, as the check always took it), and the margin
- * keeps this wait from racing it.
+ * How long a request or login check waits: the Plaid client's own timeout plus a margin so the client gives up first
+ * and a late answer is judged consistently without racing the HTTP timeout.
  */
 export const LOGIN_CHECK_WAIT = Duration.sum(
 	Duration.fromInputUnsafe(TIMEOUT),
@@ -46,83 +55,38 @@ export const askBank = (
 	{ state: ConnectionState; outcome: BankOutcome },
 	never,
 	PlaidBank
-> =>
-	from === "disconnected"
-		? Effect.succeed({ state: from, outcome: "waiting" })
-		: Effect.gen(function* () {
-				const actor = yield* createEffectActor(bankRequestMachine, {
-					input: { from },
-					snapshot: bankRequestMachine.getPersistedSnapshot(
-						bankRequestMachine.resolveState({
-							value: from,
-							context: { from, outcome: "waiting" },
-						}),
-					),
-				});
+> => {
+	if (from === "disconnected")
+		return Effect.succeed({ state: from, outcome: "waiting" });
 
-				yield* send(actor, { type: request });
+	const target: ConnectionState = request === "FIX" ? "ok" : "disconnected";
 
-				const landed = yield* waitFor(
-					actor,
-					(snapshot) => snapshot.context.outcome !== "waiting",
-					{ timeout: PLAID_WAIT },
-				);
-
-				return {
-					state: landedState(String(landed.value), from),
-					outcome: landed.context.outcome,
-				};
-			}).pipe(
-				Effect.scoped,
-				// No answer in time is Plaid not agreeing: the bank stays as it was.
-				Effect.catch(() =>
-					Effect.succeed({ state: from, outcome: "plaid_refused" as const }),
-				),
-			);
+	return PlaidBank.use((plaid) =>
+		request === "FIX" ? plaid.loginWorks : plaid.letGo,
+	).pipe(
+		Effect.timeout(LOGIN_CHECK_WAIT),
+		Effect.as({ state: target, outcome: "done" as const }),
+		// Plaid refused, reported a problem, or did not answer in time: the bank stays as it was.
+		Effect.catch(() =>
+			Effect.succeed({ state: from, outcome: "plaid_refused" as const }),
+		),
+	);
+};
 
 /**
  * Asks Plaid whether a bank's login still fails, for the sync after a login error and for the Plaid webhook (#1192).
  * Resolves true when it still fails: Plaid reports the problem, cannot be reached or refuses, answers too late, or
  * the wait ends. Resolves false only when Plaid says the login works.
- *
- * The machine starts at "ok" with `from` "ok". The check never lands the bank (it is written by the caller, through
- * the item store), so the bank's own state is not needed. A disconnected bank is asked as well, as it always was:
- * askBank's short cut for a disconnected bank is not used here.
  */
 export const askLoginStillBroken = (
 	wait: Duration.Input,
 ): Effect.Effect<boolean /* still broken */, never, PlaidBank> =>
-	Effect.gen(function* () {
-		const actor = yield* createEffectActor(bankRequestMachine, {
-			input: { from: "ok" },
-		});
-
-		yield* send(actor, { type: "LOGIN_ERROR" });
-
-		const landed = yield* waitFor(
-			actor,
-			(snapshot) => snapshot.context.outcome !== "waiting",
-			{ timeout: wait },
-		);
-
-		return landed.context.outcome !== "done";
-	}).pipe(
-		Effect.scoped,
-		// No answer in time: the login is still broken, as it is when Plaid cannot be asked.
+	PlaidBank.use((plaid) => plaid.loginWorks).pipe(
+		Effect.timeout(wait),
+		Effect.as(false),
+		// No answer in time, or Plaid refuses: the login counts as still broken.
 		Effect.catch(() => Effect.succeed(true)),
 	);
-
-const LANDINGS: readonly ConnectionState[] = [
-	"ok",
-	"login_broken",
-	"needs_relink",
-	"login_broken_and_needs_relink",
-	"disconnected",
-];
-
-/** The machine's state as a bank's state. A waiting state is never where a finished request lands, so it reads as `from`. */
-const landedState = (value: string, from: LiveBankState): ConnectionState =>
-	LANDINGS.find((state) => state === value) ?? from;
 
 /** What Plaid's refusal may log: its request id, never a token (CLAUDE.md). */
 function logRequestId(cause: PlaidFailure | PlaidRefused) {
