@@ -173,6 +173,5 @@ describe("feedback diagnostics browser behavior", () => {
 		const f = runClient();
 		f.formHandlers.submit?.();
 		expect(f.fields.client_context.value).toBe("");
-		expect(f.fields.client_context.value).toBe("");
 	});
 });

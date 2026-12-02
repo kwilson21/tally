@@ -78,7 +78,7 @@ const EXCEPTIONS = [
 
 // A name that says a secret, or a part of a transaction.
 const SECRET =
-	/token|secret|api[_-]?key|private[_-]?key|authorization|password|credential|bearer/i;
+	/token|secret|api[_-]?key|private[_-]?key|authorization|password|credential|bearer|p256dh|vapid|cookie|jwt|ciphertext|email/i;
 
 const TRANSACTION =
 	/raw_?name|merchant|amount|description|bank_?text|memo|payee|counterparty|account_?(?:number|id)/i;
@@ -219,8 +219,11 @@ function namesIn(expression: Node): string[] {
 	return names;
 }
 
-/** The names along a plain path: `a.b.c` is [a, b, c]; null when the node is not a plain path. */
+/** The names along a plain path: `a.b.c` or `a?.b.c` is [a, b, c]; null when the node is not a plain path. */
 function pathNames(node: Node): string[] | null {
+	if (node.type === "ChainExpression" && isNode(node.expression))
+		return pathNames(node.expression);
+
 	if (node.type === "Identifier") return [String(node.name)];
 
 	if (node.type === "MemberExpression" && isNode(node.object)) {
@@ -243,8 +246,11 @@ const endsInName = (node: Node, set: Set<string>) => {
 /** A whole record: a bare record name, or a path ending in one. */
 const wholeRecord = (node: Node) => endsInName(node, RECORD_NAMES);
 
-/** A whole error or its message or stack: `error`, `result.error`, `error.message`, `String(error)`. */
+/** A whole error or its message or stack: `error`, `result.error`, `error.message`, `String(error)`, `error.toString()`. */
 function wholeError(node: Node): boolean {
+	if (node.type === "ChainExpression" && isNode(node.expression))
+		return wholeError(node.expression);
+
 	const names = pathNames(node);
 
 	if (names) {
@@ -257,17 +263,29 @@ function wholeError(node: Node): boolean {
 		);
 	}
 
-	if (node.type === "CallExpression")
-		return (
-			name(node.callee) === "String" && nodesOf(node.arguments).some(wholeError)
-		);
+	if (node.type === "CallExpression") {
+		if (
+			name(node.callee) === "String" &&
+			nodesOf(node.arguments).some(wholeError)
+		)
+			return true;
+
+		if (
+			isNode(node.callee) &&
+			node.callee.type === "MemberExpression" &&
+			propertyName(node.callee) === "toString" &&
+			isNode(node.callee.object) &&
+			wholeError(node.callee.object)
+		)
+			return true;
+	}
 
 	return false;
 }
 
 /**
  * The values an expression can print: the expression itself, or what it holds. Array elements, object property values,
- * template parts, spread arguments, the branches of a condition, either side of `&&`/`||`/`??`, and a cast or
+ * template parts, spread arguments, the branches of a condition, either side of `&&`/`||`/`??`/`+`, and a cast or
  * `await` around a value all carry the value through to the log.
  */
 function* valuesOf(node: Field): Generator<Node> {
@@ -296,10 +314,12 @@ function* valuesOf(node: Field): Generator<Node> {
 
 			return;
 		case "LogicalExpression":
+		case "BinaryExpression":
 			yield* valuesOf(node.left);
 			yield* valuesOf(node.right);
 
 			return;
+		case "ChainExpression":
 		case "SpreadElement":
 		case "AwaitExpression":
 		case "ParenthesizedExpression":

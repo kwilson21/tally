@@ -96,7 +96,7 @@ describe("the Maybe card's three answers, in order (decision 156)", () => {
 	it("keeps the typed name in the row, open, when the answer was refused", () => {
 		const html = card({
 			suggestedName: "Books & audio",
-			values: { id: "category-9", newName: "Books and audio" },
+			values: { newName: "Books and audio" },
 			error: "Give the category a name.",
 		});
 
@@ -178,7 +178,7 @@ describe("an existing category: one tap, no name field (decision 165, #965)", ()
 		const html = card({
 			suggestedName: "Books & media",
 			categories: withBooks,
-			values: { id: "category-9", elseName: "" },
+			values: { elseName: "" },
 		});
 
 		expect(html).toMatch(/<details[^>]*border-rule[^>]*\bopen\b/);
@@ -203,7 +203,7 @@ describe("an existing category: one tap, no name field (decision 165, #965)", ()
 		const html = card({
 			suggestedName: "Books & media",
 			categories: withBooks,
-			values: { id: "category-9", newName: "books & MEDIA" },
+			values: { newName: "books & MEDIA" },
 		});
 
 		expect(html).toContain('value="books &amp; MEDIA"');
@@ -251,7 +251,6 @@ describe("Something else on a category guess: choose one, or make one (#965)", (
 	it("opens on a refused typed name, keeps it in the field, and names the error on that field", () => {
 		const html = card({
 			values: {
-				id: "category-9",
 				elseName: "Books and audio",
 				elseNameError: "Keep the name to 40 characters.",
 			},
@@ -265,7 +264,7 @@ describe("Something else on a category guess: choose one, or make one (#965)", (
 
 	it("keeps the chosen category selected when both fields were given", () => {
 		const html = card({
-			values: { id: "category-9", elseName: "Brunch", elseCategory: "2" },
+			values: { elseName: "Brunch", elseCategory: "2" },
 			error: "Choose a category or type a new name, not both.",
 		});
 
@@ -276,7 +275,7 @@ describe("Something else on a category guess: choose one, or make one (#965)", (
 	it("draws no loader on a card whose refused name is on screen, so the lazy answer cannot empty it", () => {
 		const html = card({
 			suggestUrl: `${PATH}/new-category?id=category-9`,
-			values: { id: "category-9", elseName: "Brunch" },
+			values: { elseName: "Brunch" },
 		});
 
 		expect(html).not.toContain('hx-trigger="load"');
@@ -340,7 +339,7 @@ describe("the suggestion row is not shown when it is the guess's own category (d
 	it("keeps a typed name on screen even when it is the guess, since the person typed it", () => {
 		const html = card({
 			suggestedName: "Entertainment",
-			values: { id: "category-9", newName: "Entertainment" },
+			values: { newName: "Entertainment" },
 			error: "Give the category a name.",
 		});
 

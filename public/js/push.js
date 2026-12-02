@@ -75,6 +75,10 @@ export function setupPush({
 				registration = ready;
 
 				return ready;
+			})
+			.catch((error) => {
+				registering = null;
+				throw error;
 			});
 
 		return registering;
@@ -308,8 +312,15 @@ export function setupPush({
 			return;
 		}
 
-		const key = keyBytes(node.getAttribute("data-vapid-key") ?? "");
-		const subscription = await registration.pushManager.getSubscription();
+		let key;
+		let subscription;
+
+		try {
+			key = keyBytes(node.getAttribute("data-vapid-key") ?? "");
+			subscription = await registration.pushManager.getSubscription();
+		} catch {
+			return;
+		}
 
 		if (
 			subscription &&

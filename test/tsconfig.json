@@ -11,6 +11,8 @@
 	},
 	"include": [
 		"./**/*.ts",
+		"./**/*.tsx",
+		"../verification/**/*.ts",
 		"../src/**/*.ts",
 		"../src/**/*.tsx",
 		"../scripts/**/*.mjs",
