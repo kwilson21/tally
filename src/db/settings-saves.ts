@@ -25,12 +25,9 @@ import {
 	type UndoForgetFacts,
 	type UndoForgetWrite,
 } from "../rules/settings";
+import { tidyName } from "../transactions/tidy-name";
 import { undoLeftMs } from "../undo";
-import {
-	AI_SWITCHES_VERSION,
-	aiSwitchStatements,
-	readAiSwitches,
-} from "./ai-switches";
+import { AI_SWITCHES_VERSION, aiSwitchStatements } from "./ai-switches";
 import { changeBankTextRuleStatements } from "./bank-text-rules";
 import { Database, runWith } from "./database";
 import { waitsForRunStatement } from "./first-tally";
@@ -38,8 +35,9 @@ import { decideAndSave, guardedSave } from "./guarded-save";
 import { householdSettingUpsert } from "./household-setting";
 import { CLEAR_MERCHANT_RULE_SQL } from "./merchant-rules";
 import {
+	NEVER_SUGGEST_KINDS,
+	type NeverSuggestKind,
 	type NeverSuggestRule,
-	neverSuggestLine,
 	removeNeverSuggestStatement,
 } from "./never-suggest";
 import { leftEmpty } from "./refused";
@@ -147,14 +145,32 @@ export const noFacts = async () => null;
 export async function aiSwitchesFacts(
 	db: D1Database,
 ): Promise<AiSwitchesFacts> {
-	const [switches, version] = await Promise.all([
-		readAiSwitches(db),
-		db
-			.prepare(`SELECT ${AI_SWITCHES_VERSION} AS version`)
-			.first<{ version: string }>(),
-	]);
+	// SAFETY: db.batch returns one D1Result per prepared statement in order: the switch rows, then AI_SWITCHES_VERSION.
+	const [rows, version] = (await db.batch([
+		db.prepare(
+			"SELECT key, value FROM household_settings WHERE key IN ('ai_names', 'ai_details', 'ai_categories', 'ai_income', 'ai_sort_on_arrival', 'ai_lookup_stores')",
+		),
+		db.prepare(`SELECT ${AI_SWITCHES_VERSION} AS version`),
+	])) as [
+		D1Result<{ key: string; value: string }>,
+		D1Result<{ version: string }>,
+	];
 
-	return { switches, version: version?.version ?? "" };
+	const off = new Set(
+		rows.results.filter((row) => row.value === "off").map((row) => row.key),
+	);
+
+	return {
+		switches: {
+			names: !off.has("ai_names"),
+			details: !off.has("ai_details"),
+			categories: !off.has("ai_categories"),
+			income: !off.has("ai_income"),
+			sortOnArrival: !off.has("ai_sort_on_arrival"),
+			lookupStores: !off.has("ai_lookup_stores"),
+		},
+		version: version.results[0]?.version ?? "",
+	};
 }
 
 /** The switches that changed, and with Sort on arrival's turn-on, the mark that the rows it left wait for the daily run (decision 150). */
@@ -313,16 +329,44 @@ export async function neverSuggestLineFacts(
 	db: D1Database,
 	clicked: { id: number; merchantKey: string; kind: string },
 ): Promise<NeverSuggestLineFacts<NeverSuggestRule>> {
-	const [line, version] = await Promise.all([
-		neverSuggestLine(db, clicked),
-		db
-			.prepare(`SELECT ${NEVER_VERSION} AS version`)
-			.bind(clicked.id)
-			.first<{ version: string }>(),
-	]);
+	const knownKind = NEVER_SUGGEST_KINDS.find((known) => known === clicked.kind);
 
-	// A line read beside a version of another moment is caught by the guard, which checks the version again.
-	return { line, version: version?.version ?? "" };
+	// SAFETY: db.batch returns one D1Result per prepared statement in order: the matching line row, then NEVER_VERSION.
+	const [lineRows, version] = (await db.batch([
+		db
+			.prepare(
+				`SELECT r.id, r.merchant_key AS merchantKey, m.display_name AS displayName, r.kind, r.decided_on AS decidedOn
+				 FROM never_suggest_rules r
+				 LEFT JOIN merchants m ON m.raw_name = r.merchant_key
+				 WHERE r.id = ?1 AND r.merchant_key = ?2 AND r.kind = ?3`,
+			)
+			.bind(clicked.id, clicked.merchantKey, knownKind ?? ""),
+		db.prepare(`SELECT ${NEVER_VERSION} AS version`).bind(clicked.id),
+	])) as [
+		D1Result<{
+			id: number;
+			merchantKey: string;
+			displayName: string | null;
+			kind: NeverSuggestKind;
+			decidedOn: string;
+		}>,
+		D1Result<{ version: string }>,
+	];
+
+	const row = knownKind ? lineRows.results[0] : undefined;
+
+	return {
+		line: row
+			? {
+					id: row.id,
+					merchantKey: row.merchantKey,
+					merchant: row.displayName || tidyName(row.merchantKey),
+					kind: row.kind,
+					decidedOn: row.decidedOn,
+				}
+			: null,
+		version: version.results[0]?.version ?? "",
+	};
 }
 
 // stays SQL: its statement comes from never-suggest.ts; moves with D2b and D2d.

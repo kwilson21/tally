@@ -300,6 +300,12 @@ export type TrendsInput = {
 	spend: MonthSpend[];
 	/** Counted spending dated on last month's days 1 to today's day-of-month, by category. */
 	sameDays: { categoryId: number | null; cents: number }[];
+	/** Archive spans so a category archived for a whole month isn't judged "under budget" for it. */
+	archivePeriods?: {
+		categoryId: number;
+		archivedOn: string;
+		restoredOn: string | null;
+	}[];
 };
 
 /** A category's row: its line in words and its months as bars. */
@@ -479,9 +485,19 @@ export function buildTrends(input: TrendsInput): TrendsPage {
 		const judgedCents = judged.map((m) => cents(m, c.id));
 		const rising = risingRun(judgedCents);
 
+		const archivedWholeMonth = (month: string) =>
+			(input.archivePeriods ?? []).some(
+				(p) =>
+					p.categoryId === c.id &&
+					p.archivedOn.slice(0, 7) < month &&
+					(p.restoredOn === null || p.restoredOn.slice(0, 7) > month),
+			);
+
 		const under = underBudgetRun(
 			judgedCents,
-			judged.map((m) => budgetForMonth(input.amounts, c.id, m)),
+			judged.map((m) =>
+				archivedWholeMonth(m) ? null : budgetForMonth(input.amounts, c.id, m),
+			),
 		);
 
 		if (!c.archived && rising >= RUN_MONTHS) {

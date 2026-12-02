@@ -7,7 +7,11 @@
 
 import { dayNumber, daysBefore, householdMonth } from "../dates";
 import { occurrenceAmountSql } from "../db/bill-amounts";
-import { paysPlanGroupSql, paysPlanSql } from "../db/counted-month";
+import {
+	paysBillGroupSql,
+	paysPlanGroupSql,
+	paysPlanSql,
+} from "../db/counted-month";
 import {
 	isMerchantTextSql,
 	merchantColumnSql,
@@ -108,7 +112,7 @@ function candidates(db: D1Database, bill: OfferBill): D1PreparedStatement {
 			 FROM transactions t
 			 WHERE ${isMerchantTextSql("t")} AND t.is_split = 0 AND t.flag_income = 0
 			   AND t.date BETWEEN ? AND ?
-			   AND NOT EXISTS (SELECT 1 FROM bill_payments claimed WHERE claimed.transaction_id = t.id AND claimed.status = 'linked')
+			   AND NOT ${paysBillGroupSql("t")}
 			   AND NOT ${paysPlanSql("t")}
 			   AND NOT EXISTS (SELECT 1 FROM bill_payments dismissed WHERE dismissed.bill_id = ? AND dismissed.period = ? AND dismissed.transaction_id = t.id AND dismissed.status = 'dismissed')`,
 		)
@@ -199,7 +203,7 @@ export async function loadPriceOffers(
 const stillOffered = (charge: string, seen: string) =>
 	`NOT EXISTS (SELECT 1 FROM bill_payments linked WHERE linked.status = 'linked'
 	   AND (linked.transaction_id = ?1 OR (linked.bill_id = ?2 AND linked.period = ?3)))
-	 AND NOT EXISTS (SELECT 1 FROM transactions pt WHERE pt.id = ?1 AND ${paysPlanGroupSql("pt")})
+	 AND NOT EXISTS (SELECT 1 FROM transactions pt WHERE pt.id = ?1 AND (${paysBillGroupSql("pt")} OR ${paysPlanGroupSql("pt")}))
 	 AND EXISTS (SELECT 1 FROM transactions WHERE id = ?1 AND amount_cents = ${charge})
 	 AND ${occurrenceAmountSql("?2", "?6")} IN (${charge}, ${seen})
 	 AND EXISTS (SELECT 1 FROM bills WHERE id = ?2 AND amount_cents IN (${charge}, ?7))`;
@@ -228,8 +232,10 @@ export async function acceptPriceOffer(
 	/** The household's month (YYYY-MM) when the caller has it; read here otherwise. */
 	month?: string,
 ): Promise<boolean> {
-	// The new amount takes effect this month (decision 101): its row replaces this month's if there is one,
-	// and the bill's own amount is the current one. Earlier months keep the amounts they had.
+	// The new amount takes effect from this month (?8), the month they were looking at when they said
+	// yes (decision 178). Earlier months keep the amounts they had.
+	const effectiveMonth = month ?? (await householdMonth(db));
+
 	const binds = [
 		offer.transactionId,
 		billId,
@@ -238,10 +244,10 @@ export async function acceptPriceOffer(
 		seenBillCents,
 		dueMonth,
 		seenCurrentCents,
-		month ?? (await householdMonth(db)),
+		effectiveMonth,
 	];
 
-	// D1 wants exactly the parameters a statement names, so the two that don't use ?8 get the first seven.
+	// D1 wants exactly the parameters a statement names, so statements that don't use ?8 get the first seven.
 	const results = await db.batch([
 		db
 			.prepare(
