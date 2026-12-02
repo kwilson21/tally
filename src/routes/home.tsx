@@ -822,7 +822,7 @@ home.post("/home/seen", async (c) => {
 
 	if (shown === undefined) return c.body(null, 204);
 	const read = await readHomeSetup(c.env.DB);
-	const { today, banks, flagged, setup } = read;
+	const { today, timeZone, banks, flagged, setup } = read;
 
 	// The phase left reading (or there is no setup): the page moves on, or is redrawn, in place (redrawSetup).
 	if (setup?.phase !== "reading") return redrawSetup(c, read);
@@ -848,6 +848,7 @@ home.post("/home/seen", async (c) => {
 			<YourBanks
 				banks={banks}
 				today={today}
+				timeZone={timeZone}
 				keepPolling={setup.refreshes}
 				step={stepNow}
 				oob

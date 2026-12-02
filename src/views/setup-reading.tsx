@@ -111,6 +111,23 @@ export function SortBar({ sorted, total }: { sorted: number; total: number }) {
 	);
 }
 
+/** Secondary link to Settings shown only when sorting takes longer than usual (`step === "slow"`). */
+export function SlowSettingsLink({
+	step,
+}: {
+	step: ReturnType<typeof readingStep>;
+}) {
+	if (step !== "slow") return null;
+
+	return (
+		<p class="mt-2 text-sm text-muted">
+			<a href="/settings" class="text-accent underline">
+				Open Settings
+			</a>
+		</p>
+	);
+}
+
 /**
  * The screen. `bankLine` is a connected bank that stopped syncing or needs signing in (src/stale-bank.ts), with its Fix
  * (BankBehind). `yourBanks` are the connected banks' rows (YourBanks). `notify` is Notify me on this device (decision 149),
@@ -133,6 +150,7 @@ export function SetupReading({
 	yourBanks?: {
 		banks: YourBank[];
 		today: string;
+		timeZone?: string;
 		polls?: boolean;
 		keepPolling?: boolean;
 	};
@@ -177,13 +195,10 @@ export function SetupReading({
 			<p id="setup-next" class="mt-3 text-muted">
 				{readingNextLine(view, Boolean(bankLine))}
 			</p>
-			{step === "slow" && (
-				<p class="mt-2 text-sm text-muted">
-					<a href="/settings" class="text-accent underline">
-						Open Settings
-					</a>
-				</p>
-			)}
+			{/* Always drawn, empty unless sorting is slow, so ReadingSwaps can swap it in and out during OOB polling. */}
+			<div id="setup-reading-settings">
+				<SlowSettingsLink step={step} />
+			</div>
 			{notify && (
 				<NotifyControl
 					vapidKey={notify.vapidKey}
@@ -196,6 +211,7 @@ export function SetupReading({
 				<YourBanks
 					banks={yourBanks.banks}
 					today={yourBanks.today}
+					timeZone={yourBanks.timeZone}
 					polls={yourBanks.polls}
 					keepPolling={yourBanks.keepPolling}
 					step={step}
