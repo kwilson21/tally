@@ -68,6 +68,7 @@ describe("the night's instance starts with no Jev key, and a daytime trigger sti
 		);
 		expect(create).toHaveBeenCalledTimes(1);
 		expect(create).toHaveBeenCalledWith({
+			id: "night-2026-10-13",
 			params: { bySync: false, rulesApplied: false, night: "2026-10-13" },
 		});
 	});

@@ -112,26 +112,26 @@ export const CLAIM_SQL = claimSql(
 	CLAIM_KEPT,
 );
 
-// Takes an address back off the list when neither provider delivered it, so the next minute's run tries it again, and removes
-// its claim's stamp (readyClaimedAt). ?2 is the address's hash and ?3 the kept try as JSON ({"mail", "at"}, decision 146), or NULL
-// when none is kept: a definite failure keeps no try, so it removes any kept before (json_patch takes a null away), and the next
-// try uses fresh words. The address's old entry is removed first, so the new one replaces it whole: a patch alone would merge it
-// into an entry the merged code kept as its read line ({"line", "at"}), and leave that line behind.
+// Takes an address back off the list when neither provider delivered it, so a later minute's run tries it again, removes
+// its claim's stamp (readyClaimedAt), and stores its failure backoff entry (readyFailed). ?2 is the address's hash, ?3 the
+// kept try as JSON ({"mail", "at"}, decision 146) or NULL, and ?4 the failure state JSON ({"count", "nextTryAt"}).
 // Stays raw: json_* on the record (household_settings.value), which the builder does not express (decision 179).
 const RELEASE_SQL = `UPDATE household_settings
 	SET value = json_remove(json_set(household_settings.value,
 		'$.readyEmailedTo', json((SELECT json_group_array(e.value) FROM json_each(household_settings.value, '$.readyEmailedTo') AS e WHERE e.value <> ?1)),
-		'$.heldReadyEmail', json(json_patch(json_remove(COALESCE(json_extract(household_settings.value, '$.heldReadyEmail'), '{}'), '$."' || ?2 || '"'), json_object(?2, json(?3))))),
+		'$.heldReadyEmail', json(json_patch(json_remove(COALESCE(json_extract(household_settings.value, '$.heldReadyEmail'), '{}'), '$."' || ?2 || '"'), json_object(?2, json(?3)))),
+		'$.readyFailed."' || ?2 || '"', json(?4)),
 		'$.readyClaimedAt."' || ?2 || '"')
 	WHERE key = 'first_tally'`;
 
-// Removes one address's kept try and its claim's stamp, and leaves the address on the list: the kept try was delivered, or is too
-// old to try again. ?1 is the address's hash.
+// Removes one address's kept try, its claim's stamp, and any failure backoff entry, and leaves the address on the list:
+// the kept try was delivered, or is too old to try again. ?1 is the address's hash.
 // Stays raw: json_remove and json_patch on the record, shared by four statements in this file (decision 179).
 const DROP_HELD_SQL = `UPDATE household_settings
 	SET value = json_remove(json_set(household_settings.value,
 		'$.heldReadyEmail', json(json_patch(COALESCE(json_extract(household_settings.value, '$.heldReadyEmail'), '{}'), json_object(?1, NULL)))),
-		'$.readyClaimedAt."' || ?1 || '"')
+		'$.readyClaimedAt."' || ?1 || '"',
+		'$.readyFailed."' || ?1 || '"')
 	WHERE key = 'first_tally'`;
 
 // Recovers a cut-off claim (decision 224): re-stamps it, and only while the address is still listed, a kept try is stored, and the
@@ -218,6 +218,11 @@ function legacyTriesOf(record: FirstTally | null): [string, LegacyTry][] {
 	}
 
 	return tries;
+}
+
+/** Whether the record still holds a legacy line-only kept try that needs upgrading. */
+export function hasLegacyHeldTries(record: FirstTally | null): boolean {
+	return legacyTriesOf(record).length > 0;
 }
 
 /**
@@ -392,6 +397,39 @@ export function renderReadyEmail(read: string): Mail {
 	return { subject: SUBJECT, html, text };
 }
 
+/** Maximum failed attempts for one address before pausing ready-email retries. */
+export const MAX_READY_EMAIL_FAILS = 10;
+
+/** Per-address failure counter and earliest UTC time to retry. */
+type ReadyFailureState = { count: number; nextTryAt: string };
+
+/** Computes the next failure state: first 2 failures allow immediate retry on the next tick; further failures back off exponentially up to 60 minutes. */
+function nextFailureState(
+	previousCount: number,
+	nowMs: number,
+): ReadyFailureState {
+	const count = previousCount + 1;
+	const waitMinutes = count < 3 ? 0 : Math.min(60, 2 ** (count - 2));
+
+	return {
+		count,
+		nextTryAt: isoSecond(nowMs + waitMinutes * 60_000),
+	};
+}
+
+/** True while an address has hit the retry cap or is still in its failure backoff window. */
+function inFailureBackoff(
+	state: ReadyFailureState | undefined,
+	nowMs: number,
+): boolean {
+	if (!state) return false;
+
+	if (state.count >= MAX_READY_EMAIL_FAILS) return true;
+	const nextMs = Date.parse(state.nextTryAt);
+
+	return Number.isFinite(nextMs) && nextMs > nowMs;
+}
+
 /**
  * The email's words as the gate reads them now, or null while the questions are not open to the email: every connected
  * bank's history is in, nothing waits for Jev, and no question is answered. The facts are the ones the gate reads (gate.ts),
@@ -401,7 +439,8 @@ export async function openRead(
 	db: D1Database,
 	record: FirstTally | null,
 ): Promise<string | null> {
-	if (anyQuestionAnswered(record)) return null;
+	if (anyQuestionAnswered(record) || (record?.strokes.bank ?? null) === null)
+		return null;
 	const { banks, waiting } = await readGateInputs(db);
 
 	if (
@@ -465,6 +504,7 @@ async function sendKept(
 	hash: string,
 	kept: KeptTry,
 	onlyResend: boolean,
+	previousFailures: number,
 ) {
 	const { env, fetchImpl, timeoutSignal, counts } = sending;
 
@@ -505,7 +545,9 @@ async function sendKept(
 		? JSON.stringify({ mail: kept.mail, at: kept.at })
 		: null;
 
-	await env.DB.prepare(RELEASE_SQL).bind(recipient, hash, keep).run();
+	const failed = JSON.stringify(nextFailureState(previousFailures, Date.now()));
+
+	await env.DB.prepare(RELEASE_SQL).bind(recipient, hash, keep, failed).run();
 }
 
 /**
@@ -518,6 +560,7 @@ async function recoverCutOff(
 	sending: Sending,
 	recipient: string,
 	hash: string,
+	previousFailures: number,
 ): Promise<boolean> {
 	const { env, counts } = sending;
 	const won = await env.DB.prepare(RECOVER_SQL).bind(hash, recipient).run();
@@ -535,8 +578,16 @@ async function recoverCutOff(
 		return true;
 	}
 
-	// Always Resend only: the cut-off run may already have sent this email, under this key.
-	await sendKept(sending, recipient, hash, kept, true);
+	// Resend only when Resend is configured (so its Idempotency-Key deduplicates the cut-off run); Cloudflare-EMAIL-only
+	// deployments fall back instead of deadlocking on "no provider configured".
+	await sendKept(
+		sending,
+		recipient,
+		hash,
+		kept,
+		Boolean(env.RESEND_API_KEY),
+		previousFailures,
+	);
 
 	return true;
 }
@@ -587,13 +638,19 @@ export async function runReadyEmail(
 	const sending: Sending = { env, fetchImpl, timeoutSignal, counts };
 
 	for (const { email: recipient } of recipients) {
-		const read = await currentRead(env);
+		const latest = await readFirstTally(env.DB);
+		const read = await openRead(env.DB, latest);
 
 		if (read === null) break;
 		const hash = await addressHashOf(recipient);
+		const failedState = latest?.readyFailed?.[hash];
+
+		if (inFailureBackoff(failedState, Date.now())) continue;
+		const previousFailures = failedState?.count ?? 0;
 
 		// A claim cut off earlier is sent again first (decision 224); an address it does not take is claimed below.
-		if (await recoverCutOff(sending, recipient, hash)) continue;
+		if (await recoverCutOff(sending, recipient, hash, previousFailures))
+			continue;
 
 		// The email is built before the claim, so the claim stores the words it will send, with the time of the claim.
 		const built = renderReadyEmail(read);
@@ -625,8 +682,15 @@ export async function runReadyEmail(
 			tried: false,
 		};
 
-		// A kept try from before this claim (no fresh mark) may already have reached Resend: only Resend is tried for it.
-		await sendKept(sending, recipient, hash, kept, kept.tried !== false);
+		// A kept try from before this claim (no fresh mark) may already have reached Resend: use Resend only when Resend is configured.
+		await sendKept(
+			sending,
+			recipient,
+			hash,
+			kept,
+			kept.tried !== false && Boolean(env.RESEND_API_KEY),
+			previousFailures,
+		);
 	}
 
 	if (counts.claimed > 0)

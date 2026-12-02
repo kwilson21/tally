@@ -1,7 +1,7 @@
 // A bank that stopped syncing means Safe to spend may be too high (spec §8.5, decision 72 P37 A).
 // Pure date logic on YYYY-MM-DD strings: "today" is the household's, passed in (decision 67), and a
 // sync time is `plaid_items.last_synced_at` ("YYYY-MM-DD HH:MM:SS", UTC), of which only the date counts.
-import { daysBefore, shortDay } from "./dates";
+import { daysBefore, shortDay, todayIn } from "./dates";
 
 /** A connected bank that hasn't synced for this many days is flagged. */
 export const STALE_AFTER_DAYS = 3;
@@ -91,14 +91,38 @@ export function asOfDate(
 	);
 }
 
+/** Converts SQLite's UTC timestamp (`YYYY-MM-DD HH:MM:SS`) to the household's local calendar day when a zone is given. */
+function syncDayOf(
+	lastSyncedAt: string | null,
+	timeZone?: string,
+): string | undefined {
+	if (!lastSyncedAt) return undefined;
+
+	if (timeZone) {
+		const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(lastSyncedAt)
+			? `${lastSyncedAt.replace(" ", "T")}Z`
+			: lastSyncedAt;
+
+		const parsed = new Date(iso);
+
+		if (!Number.isNaN(parsed.getTime())) return todayIn(timeZone, parsed);
+	}
+
+	return lastSyncedAt.match(/^\d{4}-\d{2}-\d{2}/)?.[0];
+}
+
 /**
  * One bank's flag, or null when it is fine. A bank that needs signing in says so, even if it also hasn't synced. One with
  * no readable sync time has nothing true to say, so only a bank that needs attention is flagged then. A disconnected bank
  * is never flagged. Home's bank line (flaggedBanks) and the Your banks list (src/first-tally/your-banks.ts) both read it.
  */
-export function bankFlag(bank: BankSync, today: string): FlaggedBank | null {
+export function bankFlag(
+	bank: BankSync,
+	today: string,
+	timeZone?: string,
+): FlaggedBank | null {
 	if (bank.disconnected) return null;
-	const since = bank.lastSyncedAt?.match(/^\d{4}-\d{2}-\d{2}/)?.[0];
+	const since = syncDayOf(bank.lastSyncedAt, timeZone);
 
 	if (bank.needsAttention)
 		return {
@@ -116,6 +140,10 @@ export function bankFlag(bank: BankSync, today: string): FlaggedBank | null {
 }
 
 /** The connected banks Home flags, in the order given (bankFlag). */
-export function flaggedBanks(banks: BankSync[], today: string): FlaggedBank[] {
-	return banks.flatMap((bank) => bankFlag(bank, today) ?? []);
+export function flaggedBanks(
+	banks: BankSync[],
+	today: string,
+	timeZone?: string,
+): FlaggedBank[] {
+	return banks.flatMap((bank) => bankFlag(bank, today, timeZone) ?? []);
 }

@@ -255,8 +255,19 @@ export async function suggestNightlyNames(
 		? noteCallLimitWhileNamesWait
 		: nameCallLimit;
 
-	const notes = await suggestTransactionNotes(env, notesLimit, time);
-	await suggestMerchantNames(env, nameCallLimit - notes.asked, time);
+	let notesAsked = 0;
+
+	try {
+		const notes = await suggestTransactionNotes(env, notesLimit, time);
+		notesAsked = notes.asked;
+	} catch (error) {
+		// Isolate notes failure so merchant name suggestions still run tonight.
+		console.error(
+			`workers-ai: notes failed ${error instanceof Error ? error.name : "unknown"}`,
+		);
+	}
+
+	await suggestMerchantNames(env, nameCallLimit - notesAsked, time);
 }
 
 /**

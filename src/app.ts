@@ -3,13 +3,14 @@ import { drizzle } from "drizzle-orm/d1";
 import { Hono } from "hono";
 import { verifiedAccessIdentity } from "./access";
 import { DAY_MS, DEFAULT_TIME_ZONE, todayIn } from "./dates";
+import { anyQuestionAnswered, readFirstTally } from "./db/first-tally";
 import { noteHouseholdMember } from "./db/reconnect";
-import { cashDeleteHolds } from "./db/schema";
+import { cashDeleteHolds, plannedDeleteHolds } from "./db/schema";
 import { canResetDemo, resetDemo } from "./demo/reset";
 import { notFoundPage, serverErrorPage } from "./error-pages";
 import { injectDiagnosticsScript } from "./feedback/diagnostics";
 import { utcDay } from "./first-tally/night";
-import { runReadyEmail } from "./first-tally/ready-email";
+import { hasLegacyHeldTries, runReadyEmail } from "./first-tally/ready-email";
 import { runReadyPush } from "./first-tally/ready-push";
 import type { PlaidEnv } from "./plaid/client";
 import { syncAllItems } from "./plaid/sync-all";
@@ -117,26 +118,41 @@ export async function runScheduled(
 	fetchImpl?: typeof fetch,
 	time?: RunClock,
 ) {
-	await drizzle(env.DB)
-		.delete(cashDeleteHolds)
-		.where(lte(cashDeleteHolds.createdAt, Date.now() - DAY_MS))
-		.run();
+	const cutoff = Date.now() - DAY_MS;
+
+	await runStep("prune delete holds", async () => {
+		const db = drizzle(env.DB);
+		await db
+			.delete(cashDeleteHolds)
+			.where(lte(cashDeleteHolds.createdAt, cutoff))
+			.run();
+		await db
+			.delete(plannedDeleteHolds)
+			.where(lte(plannedDeleteHolds.createdMs, cutoff))
+			.run();
+	});
 
 	if (canResetDemo(env)) {
-		await resetDemo(env.DB, todayIn(DEFAULT_TIME_ZONE), {
-			categoryExample: true,
-			storeLookups: true,
-		});
+		await runStep("reset demo", () =>
+			resetDemo(env.DB, todayIn(DEFAULT_TIME_ZONE), {
+				categoryExample: true,
+				storeLookups: true,
+			}),
+		);
 	}
 
 	// The daily run also retries banks that need attention (decision 173).
-	await syncAllItems(env, fetchImpl, Date.now, false, { retryFlagged: true });
+	await runStep("sync items", async () => {
+		await syncAllItems(env, fetchImpl, Date.now, false, { retryFlagged: true });
+	});
 	const night = utcDay(clockNow(time));
 	// The night's Workflow (decision 139): it sorts everything waiting, then clears the daily run's wait mark (production),
 	// then makes the night's names and new-category suggestions. It applies the merchant rules itself first, which also
 	// covers a sync whose own rules step failed.
-	await startSorting(env, { bySync: false, rulesApplied: false, night });
-	await retryFeedback(env, fetchImpl);
+	await runStep("start sorting", async () => {
+		await startSorting(env, { bySync: false, rulesApplied: false, night });
+	});
+	await runStep("retry feedback", () => retryFeedback(env, fetchImpl));
 }
 
 export async function handleScheduled(
@@ -146,6 +162,19 @@ export async function handleScheduled(
 	// The ready push goes first, each time the ready email does (decision 149): a push failure is logged and never stops the email.
 	if (controller.cron === READY_EMAIL_CRON) {
 		if (env.DEMO === "true") return;
+
+		// Short-circuit settled or unstarted households in one D1 read instead of running both ready push and ready email checks every minute.
+		try {
+			const record = await readFirstTally(env.DB);
+
+			if (
+				!hasLegacyHeldTries(record) &&
+				(anyQuestionAnswered(record) || (record?.strokes.bank ?? null) === null)
+			)
+				return;
+		} catch {
+			// Fall through so each step reports its own failure cleanly.
+		}
 
 		await runStep("ready push", () => runReadyPush(env));
 		await runStep("ready email", () => runReadyEmail(env));

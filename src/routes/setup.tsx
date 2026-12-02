@@ -1,6 +1,6 @@
 import { type Context, Hono } from "hono";
 import { addressOf } from "../address";
-import { householdToday } from "../dates";
+import { householdTimeZone, householdToday } from "../dates";
 import { bankSyncs } from "../db/accounts";
 import { numberOf } from "../edge-kinds";
 import { readFinish, settleAndLoad } from "../first-tally/first-page";
@@ -66,6 +66,7 @@ const READING_STEPS = ["reading", "sorting", "slow", "run"] as const;
  */
 export async function readHomeSetup(db: D1Database) {
 	const today = await householdToday(db);
+	const timeZone = await householdTimeZone(db);
 	const banks = await readYourBanks(db);
 
 	const flagged = flaggedBanks(
@@ -76,6 +77,7 @@ export async function readHomeSetup(db: D1Database) {
 			lastSyncedAt: bank.lastSyncedAt,
 		})),
 		today,
+		timeZone,
 	);
 
 	const setup = await readSetup(db, { today, flagged });
@@ -191,7 +193,13 @@ export async function redrawSetup(
 setupRoute.get("/setup", async (c) => {
 	if (c.env.DEMO === "true") return c.notFound();
 	const today = await householdToday(c.env.DB);
-	const flagged = flaggedBanks(await bankSyncs(c.env.DB), today);
+
+	const flagged = flaggedBanks(
+		await bankSyncs(c.env.DB),
+		today,
+		await householdTimeZone(c.env.DB),
+	);
+
 	const view = await readSetup(c.env.DB, { today, flagged });
 
 	if (!view) {

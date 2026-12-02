@@ -29,7 +29,11 @@ export type YourBank = {
  */
 export type BankState = "in" | "paused" | "being-read" | "reading";
 
-export function bankState(bank: YourBank, today: string): BankState {
+export function bankState(
+	bank: YourBank,
+	today: string,
+	timeZone?: string,
+): BankState {
 	if (bank.historyCompleteAt !== null) return "in";
 
 	const flag = bankFlag(
@@ -40,6 +44,7 @@ export function bankState(bank: YourBank, today: string): BankState {
 			lastSyncedAt: bank.lastSyncedAt,
 		},
 		today,
+		timeZone,
 	);
 
 	if (flag !== null) return "paused";

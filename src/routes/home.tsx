@@ -16,6 +16,7 @@ import {
 } from "../budgets/amount";
 import {
 	daysInMonth,
+	householdTimeZone,
 	householdToday,
 	isRealMonth,
 	monthLabel,
@@ -269,7 +270,13 @@ async function renderHome(
 	// two always agree. The demo has no real banks, so it never asks.
 	const flagged =
 		setupRead?.flagged ??
-		(demo || !current ? [] : flaggedBanks(await bankSyncs(c.env.DB), today));
+		(demo || !current
+			? []
+			: flaggedBanks(
+					await bankSyncs(c.env.DB),
+					today,
+					await householdTimeZone(c.env.DB),
+				));
 
 	const bankNotice = homeBankNotice(flagged, today);
 
@@ -714,7 +721,11 @@ home.get("/", async (c) => {
 
 /** The flagged banks Home's bank line and setup both read (flaggedBanks over the banks' syncs), with the setup they make. */
 async function readSetupForHome(db: D1Database, today: string) {
-	const flagged = flaggedBanks(await bankSyncs(db), today);
+	const flagged = flaggedBanks(
+		await bankSyncs(db),
+		today,
+		await householdTimeZone(db),
+	);
 
 	return { flagged, setup: await readSetup(db, { today, flagged }) };
 }

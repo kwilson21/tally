@@ -177,6 +177,13 @@ export function SetupReading({
 			<p id="setup-next" class="mt-3 text-muted">
 				{readingNextLine(view, Boolean(bankLine))}
 			</p>
+			{step === "slow" && (
+				<p class="mt-2 text-sm text-muted">
+					<a href="/settings" class="text-accent underline">
+						Open Settings
+					</a>
+				</p>
+			)}
 			{notify && (
 				<NotifyControl
 					vapidKey={notify.vapidKey}
