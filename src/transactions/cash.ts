@@ -1,5 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
+import { MAX_CENTS_PER_AMOUNT } from "../budget";
 import { isRealDate } from "../dates";
 import { transactions } from "../db/schema";
 import { numberOf } from "../edge-kinds";
@@ -18,10 +19,7 @@ export type CashErrors = Partial<Record<keyof CashValues, string>>;
 
 /** The earliest date a cash entry can have: ten years before the household's today. */
 function earliestCashDate(today: string) {
-	const earliest = new Date(`${today}T00:00:00Z`);
-	earliest.setUTCFullYear(earliest.getUTCFullYear() - 10);
-
-	return earliest.toISOString().slice(0, 10);
+	return Temporal.PlainDate.from(today).subtract({ years: 10 }).toString();
 }
 
 /** A cash entry's date and amount, as Add cash and the edit panel both check them. */
@@ -41,7 +39,7 @@ export function parseCashDateAmount(
 	try {
 		cents = toCents(amount);
 
-		if (!Number.isSafeInteger(cents))
+		if (!Number.isSafeInteger(cents) || cents > MAX_CENTS_PER_AMOUNT)
 			errors.amount = "Enter a smaller amount in dollars and cents.";
 		else if (cents <= 0) errors.amount = "Enter an amount greater than zero.";
 	} catch {

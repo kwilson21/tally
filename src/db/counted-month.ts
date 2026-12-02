@@ -11,8 +11,7 @@
  */
 
 /** True when a transaction is a refund that follows its purchase and its review is still valid. */
-export const FOLLOWS_PURCHASE =
-	"(rp.id IS NOT NULL AND rp.excluded = 0 AND t.amount_cents < 0 AND t.flag_income = 0 AND COALESCE(t.credit_reviewed, 0) = 1)";
+export const FOLLOWS_PURCHASE = `(rp.id IS NOT NULL AND (rp.excluded = 0 OR EXISTS (SELECT 1 FROM bill_payments linked_bill WHERE linked_bill.status = 'linked' AND linked_bill.transaction_id IN (rp.id, rp.parent_id)) OR EXISTS (SELECT 1 FROM planned_expenses linked_plan WHERE linked_plan.transaction_id IN (rp.id, rp.parent_id))) AND t.amount_cents < 0 AND t.flag_income = 0 AND COALESCE(t.credit_reviewed, 0) = 1)`;
 
 /**
  * FOLLOWS_PURCHASE for a linked credit, in TypeScript, for the edit panel and the route, which decide before a
@@ -106,7 +105,7 @@ export const jevAsksAboutSql = (
 ) =>
 	`(${includedSql(alias, paysBill)} AND ${alias}.is_split = 0 AND ${alias}.flag_income = 0
 		AND NOT (${alias}.amount_cents < 0 AND COALESCE(${alias}.credit_reviewed, 0) = 1
-			AND EXISTS (SELECT 1 FROM transactions jrp WHERE jrp.id = ${alias}.refund_of_id AND jrp.excluded = 0)))`;
+			AND EXISTS (SELECT 1 FROM transactions jrp WHERE jrp.id = ${alias}.refund_of_id AND ${includedSql("jrp")})))`;
 
 /** Tally or the bank marked it as a transfer. */
 export const markedTransferSql = (alias: string) =>
