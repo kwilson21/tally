@@ -15,8 +15,15 @@ export const PAYMENT_APP_NAMES = [
 	"Venmo",
 	"Zelle",
 	"Cash App",
+	"CashApp",
 	"PayPal",
 	"Apple Cash",
+	"AppleCash",
+	"P2P",
+	"Western Union",
+	"Remitly",
+	"Xoom",
+	"Wise",
 	// Privacy.com's virtual cards print one of these.
 	"PwP",
 	"Privacycom",
@@ -66,6 +73,9 @@ const wholeWords = (terms: readonly string[]) =>
 	);
 
 const PAYMENT_APP = wholeWords(PAYMENT_APP_NAMES);
+
+/** PayPal's compact bank-statement prefix ("PP*JOHNSMITH", "PP *JANE"). */
+const PAYPAL_PREFIX = /(?<![\p{L}\p{N}])pp\s*\*/iu;
 const BANK_RAIL = wholeWords(BANK_RAIL_TERMS);
 
 /**
@@ -88,7 +98,8 @@ export function lookupTextOf(merchantKey: string): string {
 export function privateTextReason(text: string): PrivateReason | null {
 	const folded = foldBankText(text);
 
-	if (PAYMENT_APP.test(folded)) return "payment_app";
+	if (PAYMENT_APP.test(folded) || PAYPAL_PREFIX.test(folded))
+		return "payment_app";
 
 	if (BANK_RAIL.test(folded)) return "bank_rail";
 

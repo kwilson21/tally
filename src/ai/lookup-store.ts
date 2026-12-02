@@ -1,6 +1,6 @@
 // The only place Tally searches the web for a store, and the only place its Workers AI call for the lookup line lives
 // (CLAUDE.md, decision 216). It asks Tavily for a few results about the store's lookup text, asks Workers AI for one
-// line about what kind of place it is, and keeps nothing else. Nothing calls this yet; a later PR does.
+// line about what kind of place it is, and keeps nothing else. Called by src/lookup/run.ts during SortWorkflow.
 //
 // Effect, in the shape of src/plaid/client.ts: typed failures, one Schema for the answer, and a timeout. Plain fetch,
 // no SDK. Nothing here logs: the lookup text, the query, the results and the line never leave this module except as
