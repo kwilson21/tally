@@ -105,7 +105,7 @@ export const jevAsksAboutSql = (
 ) =>
 	`(${includedSql(alias, paysBill)} AND ${alias}.is_split = 0 AND ${alias}.flag_income = 0
 		AND NOT (${alias}.amount_cents < 0 AND COALESCE(${alias}.credit_reviewed, 0) = 1
-			AND EXISTS (SELECT 1 FROM transactions jrp WHERE jrp.id = ${alias}.refund_of_id AND jrp.excluded = 0)))`;
+			AND EXISTS (SELECT 1 FROM transactions jrp WHERE jrp.id = ${alias}.refund_of_id AND ${includedSql("jrp")})))`;
 
 /** Tally or the bank marked it as a transfer. */
 export const markedTransferSql = (alias: string) =>
