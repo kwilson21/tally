@@ -81,26 +81,30 @@ function pictureArrows(source: string): Map<string, string[]> {
 	const arrows = new Map<string, string[]>();
 
 	for (const match of source.matchAll(/^\s+(\w+) --> (\w+): (.+)$/gm))
-		arrows.set(`${match[1]} --> ${match[2]}`, match[3].split(", ").sort());
+		arrows.set(
+			`${match[1]} --> ${match[2]}`,
+			(match[3] ?? "").split(", ").sort(),
+		);
 
 	return arrows;
 }
 
 const finalStates = (states: RawStates) =>
 	Object.keys(states)
-		.filter((key) => states[key].type === "final")
+		.filter((key) => states[key]?.type === "final")
 		.sort();
 
 // The states the picture's `class ... done` line shades.
 function pictureShaded(source: string): string[] {
 	const match = source.match(/^\s+class (.+) done$/m);
 
-	return match ? match[1].split(",").sort() : [];
+	return match ? (match[1] ?? "").split(",").sort() : [];
 }
 
 describe("MachineDiagram", () => {
 	it("draws a box for every state and says every arrow in a sentence, read from the machine", () => {
 		for (const [machine, labels] of MACHINES) {
+			const labelMap: Record<string, string> = labels;
 			const html = draw(machine, labels);
 			const { nodes, edges } = machineGraph(machine);
 			expect(html.match(/class="pele-node pele-state[ "]/g)).toHaveLength(
@@ -110,16 +114,18 @@ describe("MachineDiagram", () => {
 
 			for (const edge of edges) expect(html).toContain(`${edge.words}.`);
 
-			for (const node of nodes) expect(html).toContain(`>${labels[node.key]}<`);
+			for (const node of nodes)
+				expect(html).toContain(`>${labelMap[node.key]}<`);
 		}
 	});
 
 	it("gives every state of every drawn machine a label, not just its key", () => {
 		for (const [machine, labels] of MACHINES) {
+			const labelMap: Record<string, string> = labels;
 			const source = machineSource(machine, labels);
 
 			for (const key of Object.keys(configStates(machine))) {
-				const label = labels[key];
+				const label = labelMap[key];
 				expect(label, `${machine.id}.${key}`).toBeTruthy();
 				expect(source).toContain(`state "${label}" as ${key}`);
 			}
@@ -149,7 +155,7 @@ describe("MachineDiagram", () => {
 			held: {
 				...states.held,
 				on: Object.fromEntries(
-					Object.entries(states.held.on ?? {}).filter(
+					Object.entries(states.held?.on ?? {}).filter(
 						([event]) => event !== "RELEASE",
 					),
 				),
@@ -162,7 +168,7 @@ describe("MachineDiagram", () => {
 			...states,
 			free: {
 				...states.free,
-				on: { ...states.free.on, MADE_UP: { target: "expired" } },
+				on: { ...states.free?.on, MADE_UP: { target: "expired" } },
 			},
 		} satisfies RawStates;
 

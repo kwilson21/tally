@@ -553,8 +553,16 @@
 	// the stand-in if that is what the reply drew. A swap that began with focus anywhere else (a mouse click that left
 	// it on the body, or a person who moves it during the reply) leaves focus alone.
 	const selectAllSwaps = new WeakSet();
+	const NO_SWAP_EDGE_ERRORS = new Set([401, 403, 503, 504]);
+
 	document.addEventListener("htmx:before:swap", (event) => {
 		const ctx = event.detail?.ctx;
+
+		if (NO_SWAP_EDGE_ERRORS.has(ctx?.response?.status)) {
+			event.preventDefault();
+
+			return;
+		}
 
 		if (ctx && document.activeElement?.id === "select-all-link")
 			selectAllSwaps.add(ctx);
@@ -577,8 +585,16 @@
 	});
 	document.addEventListener("htmx:response:error", (event) => {
 		const { ctx } = event.detail ?? {};
+		const code = ctx?.response?.status;
 
-		if (ctx?.response?.status === 500) failed(ctx);
+		if (
+			code === 401 ||
+			code === 403 ||
+			code === 500 ||
+			code === 503 ||
+			code === 504
+		)
+			failed(ctx);
 	});
 
 	// A normal form redirect carries the same feedback as an HTMX response.
@@ -594,7 +610,7 @@
 		query.delete("sent");
 		const search = query.toString();
 		history.replaceState(
-			null,
+			history.state,
 			"",
 			`${location.pathname}${search ? `?${search}` : ""}${location.hash}`,
 		);

@@ -73,7 +73,7 @@ describe("listRowMark", () => {
 
 describe("SavedTick", () => {
 	it("is the drawing's pencil tick, hidden from assistive technology", () => {
-		const html = SavedTick({}).toString();
+		const html = SavedTick().toString();
 		expect(html).toContain('aria-hidden="true"');
 		expect(html).toContain('class="saved-tick');
 		expect(html).toContain("text-ink");
@@ -82,7 +82,7 @@ describe("SavedTick", () => {
 	});
 
 	it("is the arrow's size, so it takes the arrow's place", () => {
-		expect(SavedTick({}).toString()).toContain("size-5");
+		expect(SavedTick().toString()).toContain("size-5");
 	});
 });
 

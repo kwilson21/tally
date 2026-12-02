@@ -120,6 +120,9 @@ export const accounts = sqliteTable(
 		countedFrom: text("counted_from"),
 	},
 	(t) => [
+		index("accounts_plaid_item_id")
+			.on(t.plaidItemId)
+			.where(sql`${t.plaidItemId} IS NOT NULL`),
 		uniqueIndex("accounts_one_apple_card")
 			.on(t.subtype)
 			.where(sql`${t.subtype} = 'apple_card'`),
@@ -395,6 +398,7 @@ export const transactions = sqliteTable(
 		uploadTwin: integer("upload_twin"),
 	},
 	(t) => [
+		index("transactions_account_id").on(t.accountId),
 		index("transactions_date").on(t.date),
 		index("transactions_category").on(t.categoryId),
 		index("transactions_raw_name").on(t.rawName),
@@ -515,6 +519,8 @@ export const billPayments = sqliteTable(
 		undoToken: text("undo_token"),
 	},
 	(t) => [
+		index("bill_payments_bill_id").on(t.billId),
+		index("bill_payments_transaction_id").on(t.transactionId),
 		uniqueIndex("bill_payments_one_bill_per_transaction")
 			.on(t.transactionId)
 			.where(sql`${t.status} = 'linked'`),

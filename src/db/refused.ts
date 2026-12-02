@@ -29,20 +29,26 @@ const NO_TABLE = /no such table: (\w+)/i;
 const RAISED =
 	/^D1_ERROR: (.+): SQLITE_CONSTRAINT \(extended: SQLITE_CONSTRAINT_TRIGGER\)$/;
 
-/** The kind of refusal an error from the database is, or null when it is some other failure (a lost connection, say). */
+/** The kind of refusal an error from the database is (walking error.cause for wrapped drivers like Drizzle), or null. */
 export function databaseRefusal(error: Error): DatabaseRefusal | null {
-	const notNull = NOT_NULL.exec(error.message);
+	let current: unknown = error;
 
-	if (notNull?.[1] && notNull[2])
-		return new NotNullFailed({ table: notNull[1], column: notNull[2] });
+	for (let depth = 0; depth < 8 && current instanceof Error; depth += 1) {
+		const notNull = NOT_NULL.exec(current.message);
 
-	const noTable = NO_TABLE.exec(error.message);
+		if (notNull?.[1] && notNull[2])
+			return new NotNullFailed({ table: notNull[1], column: notNull[2] });
 
-	if (noTable?.[1]) return new TableMissing({ table: noTable[1] });
+		const noTable = NO_TABLE.exec(current.message);
 
-	const raised = RAISED.exec(error.message);
+		if (noTable?.[1]) return new TableMissing({ table: noTable[1] });
 
-	if (raised?.[1]) return new TriggerRaised({ words: raised[1] });
+		const raised = RAISED.exec(current.message);
+
+		if (raised?.[1]) return new TriggerRaised({ words: raised[1] });
+
+		current = current.cause;
+	}
 
 	return null;
 }

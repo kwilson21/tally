@@ -111,7 +111,7 @@ export function SortBar({ sorted, total }: { sorted: number; total: number }) {
 	);
 }
 
-/** Secondary link to Settings shown only when sorting takes longer than usual (`step === "slow"`). */
+/** Secondary link to Settings shown inline inside #setup-next only when sorting takes longer than usual (`step === "slow"`). */
 export function SlowSettingsLink({
 	step,
 }: {
@@ -120,11 +120,12 @@ export function SlowSettingsLink({
 	if (step !== "slow") return null;
 
 	return (
-		<p class="mt-2 text-sm text-muted">
+		<>
+			{" "}
 			<a href="/settings" class="text-accent underline">
 				Open Settings
 			</a>
-		</p>
+		</>
 	);
 }
 
@@ -194,11 +195,8 @@ export function SetupReading({
 			</div>
 			<p id="setup-next" class="mt-3 text-muted">
 				{readingNextLine(view, Boolean(bankLine))}
-			</p>
-			{/* Always drawn, empty unless sorting is slow, so ReadingSwaps can swap it in and out during OOB polling. */}
-			<div id="setup-reading-settings">
 				<SlowSettingsLink step={step} />
-			</div>
+			</p>
 			{notify && (
 				<NotifyControl
 					vapidKey={notify.vapidKey}

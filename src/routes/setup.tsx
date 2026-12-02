@@ -286,10 +286,8 @@ export function ReadingSwaps({
 			</div>
 			<p id="setup-next" hx-swap-oob="innerHTML">
 				{readingNextLine(view, bankLine)}
-			</p>
-			<div id="setup-reading-settings" hx-swap-oob="innerHTML">
 				<SlowSettingsLink step={step} />
-			</div>
+			</p>
 			<div id="setup-email" hx-swap-oob="innerHTML">
 				<EmailLine emailed={view.emailed} />
 			</div>

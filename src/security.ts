@@ -38,7 +38,10 @@ export const security = secureHeaders({
 		fontSrc: ["'self'"],
 		imgSrc: ["'self'", "data:"],
 		connectSrc: [
-			(c) => (loadsPlaid(c) ? "'self' https://production.plaid.com" : "'self'"),
+			(c) =>
+				loadsPlaid(c)
+					? `'self' ${c.env.PLAID_ENV === "sandbox" ? "https://sandbox.plaid.com" : "https://production.plaid.com"}`
+					: "'self'",
 		],
 		frameSrc: [
 			(c) => (loadsPlaid(c) ? "'self' https://cdn.plaid.com" : "'self'"),

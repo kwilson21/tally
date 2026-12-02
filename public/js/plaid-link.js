@@ -100,111 +100,131 @@ export function setupPlaidLink({ document, fetch, htmx, DOMParser }) {
 			const link = Plaid.create({
 				token,
 				onSuccess: async () => {
-					let requestContext;
-					let announcement;
+					try {
+						let requestContext;
+						let announcement;
 
-					const finished = (requestEvent) => {
-						requestContext = requestEvent.detail?.ctx;
-						const trigger = requestContext?.hx?.trigger;
+						const finished = (requestEvent) => {
+							requestContext = requestEvent.detail?.ctx;
+							const trigger = requestContext?.hx?.trigger;
 
-						if (typeof trigger !== "string") return;
+							if (typeof trigger !== "string") return;
+
+							try {
+								const events = JSON.parse(trigger);
+
+								if (Object.hasOwn(events, "announce")) {
+									announcement = events.announce;
+									delete events.announce;
+									requestContext.hx.trigger = JSON.stringify(events);
+								}
+							} catch {
+								// Leave malformed headers to htmx.
+							}
+						};
+
+						const liveButton = document.querySelector(
+							`[data-bank-item-id="${itemId}"] [data-fix-connection]`,
+						);
+
+						const liveRegion = document.querySelector(
+							`[data-bank-item-id="${itemId}"] [data-fix-error]`,
+						);
+
+						const source =
+							repairButton.isConnected !== false
+								? repairButton
+								: (liveButton ?? document.body);
+
+						const target =
+							repairError.isConnected !== false
+								? repairError
+								: (liveRegion ?? source);
+
+						source.addEventListener("htmx:after:request", finished);
+						source.addEventListener("htmx:finally:request", finished);
 
 						try {
-							const events = JSON.parse(trigger);
+							await htmx.ajax("POST", `/plaid/items/${itemId}/repaired`, {
+								source,
+								target,
+								swap: "none",
+							});
+						} catch {
+							repairAlert(repairError, undefined, itemId);
 
-							if (Object.hasOwn(events, "announce")) {
-								announcement = events.announce;
-								delete events.announce;
-								requestContext.hx.trigger = JSON.stringify(events);
+							return;
+						} finally {
+							source.removeEventListener("htmx:after:request", finished);
+							source.removeEventListener("htmx:finally:request", finished);
+						}
+
+						if (
+							!requestContext?.response ||
+							requestContext.response.status >= 400
+						) {
+							repairAlert(repairError, requestContext?.text, itemId);
+
+							return;
+						}
+
+						setBusy(true);
+						let newSummary;
+
+						try {
+							const refresh = await fetch("/accounts");
+
+							if (refresh.ok) {
+								const parsed = new DOMParser().parseFromString(
+									await refresh.text(),
+									"text/html",
+								);
+
+								newSummary = parsed.querySelector("#accounts-summary");
+								const oldSummary = document.querySelector("#accounts-summary");
+
+								if (newSummary && oldSummary) {
+									oldSummary.replaceWith(newSummary);
+									htmx.process(newSummary);
+								} else newSummary = undefined;
 							}
 						} catch {
-							// Leave malformed headers to htmx.
+							// The repair succeeded; report the stale view below.
 						}
-					};
 
-					repairButton.addEventListener("htmx:after:request", finished);
-					repairButton.addEventListener("htmx:finally:request", finished);
+						if (announcement) {
+							document.body.dispatchEvent(
+								new CustomEvent("announce", {
+									bubbles: true,
+									detail: { value: announcement },
+								}),
+							);
+						}
 
-					try {
-						await htmx.ajax("POST", `/plaid/items/${itemId}/repaired`, {
-							source: repairButton,
-							target: repairError,
-							swap: "none",
-						});
-					} catch {
-						repairAlert(repairError, undefined, itemId);
-						setBusy(false);
-
-						return;
-					} finally {
-						repairButton.removeEventListener("htmx:after:request", finished);
-						repairButton.removeEventListener("htmx:finally:request", finished);
-					}
-
-					if (
-						!requestContext?.response ||
-						requestContext.response.status >= 400
-					) {
-						repairAlert(repairError, requestContext?.text, itemId);
-						setBusy(false);
-
-						return;
-					}
-
-					setBusy(true);
-					let newSummary;
-
-					try {
-						const refresh = await fetch("/accounts");
-
-						if (refresh.ok) {
-							const parsed = new DOMParser().parseFromString(
-								await refresh.text(),
-								"text/html",
+						if (!newSummary) {
+							repairAlert(
+								repairError,
+								'<p role="alert">The connection was fixed, but the list didn\'t refresh. Reload the page to see it.</p>',
+								itemId,
 							);
 
-							newSummary = parsed.querySelector("#accounts-summary");
-							const oldSummary = document.querySelector("#accounts-summary");
-
-							if (newSummary && oldSummary) {
-								oldSummary.replaceWith(newSummary);
-								htmx.process(newSummary);
-							} else newSummary = undefined;
+							return;
 						}
+
+						const refreshedBank = newSummary.querySelector?.(
+							`[data-bank-item-id="${itemId}"]`,
+						);
+
+						const focusTarget =
+							refreshedBank?.querySelector?.("h2") ??
+							document.querySelector("[data-link-bank]");
+
+						focusTarget?.focus();
 					} catch {
-						// The repair succeeded; report the stale view below.
-					}
-
-					if (announcement) {
-						document.body.dispatchEvent(
-							new CustomEvent("announce", {
-								bubbles: true,
-								detail: { value: announcement },
-							}),
-						);
-					}
-
-					if (!newSummary) {
-						repairAlert(
-							repairError,
-							'<p role="alert">The connection was fixed, but the list didn\'t refresh. Reload the page to see it.</p>',
-							itemId,
-						);
+						repairAlert(repairError, undefined, itemId);
+					} finally {
 						setBusy(false);
-
-						return;
 					}
-
-					const refreshedBank = newSummary.querySelector?.(
-						`[data-bank-item-id="${itemId}"]`,
-					);
-
-					const focusTarget =
-						refreshedBank?.querySelector?.("h2") ??
-						document.querySelector("[data-link-bank]");
-
-					focusTarget?.focus();
-					setBusy(false);
 				},
 				onExit: (error) => {
 					if (error) repairAlert(repairError, undefined, itemId);
@@ -457,7 +477,10 @@ export function setupPlaidLink({ document, fetch, htmx, DOMParser }) {
 		}).catch(() => {});
 
 	const skipWhileLinking = (event) => {
-		if (!linking || !event.target?.hasAttribute?.("data-waits-for-link"))
+		if (
+			!(linking || repairing.size > 0) ||
+			!event.target?.hasAttribute?.("data-waits-for-link")
+		)
 			return;
 		event.preventDefault();
 

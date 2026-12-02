@@ -123,11 +123,19 @@ export type ReaskPlan = {
  */
 export async function readReask(
 	env: SortEnv,
-	{ turnId, bySync }: { turnId: string; bySync: boolean },
+	{
+		turnId,
+		bySync,
+		waitForTurn = false,
+	}: { turnId: string; bySync: boolean; waitForTurn?: boolean },
 ): Promise<ReaskPlan | null> {
 	const db = env.DB;
 
-	if (!(await takeSortingTurn(db, turnId))) return null;
+	if (!(await takeSortingTurn(db, turnId))) {
+		if (waitForTurn) throw new Error("sorting turn taken");
+
+		return null;
+	}
 
 	try {
 		const switches = await readAiSwitches(db);
@@ -337,7 +345,7 @@ export async function runPrivacyReask(
 	if (!apiKey) return;
 
 	const plan = await runStep("lookup-reask-read", READ_STEP, () =>
-		readReask(env, { turnId, bySync }),
+		readReask(env, { turnId, bySync, waitForTurn: true }),
 	);
 
 	if (!plan) return;

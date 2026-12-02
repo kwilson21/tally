@@ -536,11 +536,9 @@ suggestions.get(PATH, (c) =>
 );
 
 // A category guess's suggested new category, asked for in place once its card is on screen (decision 156): the dashed
-// row with Tally's name, or nothing when Tally has no name (no AI, the switch off, or a failed call). The row's swap
-// is announced, and the name is never logged. Workers AI is asked once for each transaction and its answer is kept on
-// the server (decision 161), so a card drawn again reads the kept answer; the response is never cached by the browser
-// (no-store), so a stale name isn't served. The URL names the item, never a store's text.
-suggestions.get(`${PATH}/new-category`, async (c) => {
+// row with Tally's name, or nothing when Tally has no name (no AI, demo mode, the switch off, or a failed call). POST
+// keeps this state-mutating Workers AI lookup protected by same-origin CSRF checks and out of prefetch/crawler GETs.
+suggestions.post(`${PATH}/new-category`, async (c) => {
 	c.header("Cache-Control", "no-store");
 	const db = c.env.DB;
 	const queue = await suggestionQueue(db);
@@ -550,9 +548,13 @@ suggestions.get(`${PATH}/new-category`, async (c) => {
 
 	// An answered or unknown item gets nothing: the name is read from the item here, never from the address.
 	if (item?.kind !== "category") return c.body(null);
-	// The AI binding is optional: the tests and a local run have none, and a missing one means no name.
+	// The AI binding is optional: the tests and a local run have none, and the public demo disables on-demand AI calls.
 	const ai = c.env.AI;
-	const name = await suggestedCategoryName(db, ai, item);
+
+	const name = await suggestedCategoryName(db, ai, item, {
+		allowAi: c.env.DEMO !== "true",
+	});
+
 	const categories = (await categoryNames(db)).filter((c) => !c.archived);
 
 	// The name is asked and kept as it was (decision 161); the one function decides the row (#965): a name that is the

@@ -12,13 +12,6 @@ vi.mock("../src/access", () => ({
 	verifiedEmail: async () => "fixture@example.test",
 }));
 
-vi.mock("../src/routes/feedback", async (importOriginal) => {
-	const original =
-		await importOriginal<typeof import("../src/routes/feedback")>();
-
-	return original;
-});
-
 const base = "http://fixture.test";
 
 it("keeps Worker discovery out of the separate Node verification suite", async () => {
@@ -231,7 +224,6 @@ describe("feedback route privacy", () => {
 					error: "riley@example.test",
 					browserVersion: "Riley Example",
 				}),
-				replay_url: "https://replay.example/replay/private-session",
 				attempts: 0,
 			},
 			fakeFetch(async (_url, init) => {
@@ -342,6 +334,8 @@ describe("feedback route privacy", () => {
 				message: "Fixture",
 				page: "/transactions?q=SECRET-merchant#SECRET-note",
 				device: "Fixture",
+				client_context: null,
+				attempts: 0,
 			},
 			fakeFetch(async (_url, init) => {
 				body = String(init?.body);

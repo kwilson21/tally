@@ -310,14 +310,16 @@ async function change(
 
 		if (result !== "lost-race") break;
 
+		if (options.seen !== undefined) {
+			// A caller that passed `seen` decided on that state, so it hears about the race at once.
+			break;
+		}
+
 		// Two kinds of lost race. A sync that has lost its lease is finished: another run owns the bank now, so
 		// nothing more is written. A sync that still holds its lease lost only to a change of state (a webhook, or a
 		// relink), so its completion is tried again against that state.
 		if (options.lockId !== undefined) {
 			if (!(await leaseHeld(db, itemId, options.lockId))) break;
-		} else if (options.seen !== undefined) {
-			// A caller that passed `seen` decided on that state, so it hears about the race at once.
-			break;
 		}
 	}
 
