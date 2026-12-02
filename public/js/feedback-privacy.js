@@ -266,7 +266,9 @@ function sanitizeCaptureNode(node) {
 	const copyId = attrs["data-feedback-capture-copy"];
 
 	if (copyId !== undefined) {
-		const safeText = SAFE_COPY[copyId];
+		const safeText = Object.hasOwn(SAFE_COPY, copyId)
+			? SAFE_COPY[copyId]
+			: undefined;
 
 		if (!safeText || !["SPAN", "P", "A"].includes(tag))
 			throw new Error("Unknown screenshot copy marker");
@@ -287,7 +289,7 @@ function sanitizeCaptureNode(node) {
 
 	if (layoutId === undefined) return null;
 
-	if (LAYOUT_TAGS[layoutId] !== tag)
+	if (!Object.hasOwn(LAYOUT_TAGS, layoutId) || LAYOUT_TAGS[layoutId] !== tag)
 		throw new Error("Unknown screenshot layout marker");
 
 	return {
@@ -319,7 +321,7 @@ export function sanitizeReplayFixture(input) {
 			: "snapshot";
 
 	const target =
-		typeof input.target === "string" && input.target in SAFE_COPY
+		typeof input.target === "string" && Object.hasOwn(SAFE_COPY, input.target)
 			? input.target
 			: undefined;
 

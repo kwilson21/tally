@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 import { readStoredWith } from "../db/stored-shape";
-import { askPlaid, orThrow, type PlaidEnv } from "./client";
+import { askPlaid, orThrow, type PlaidEnv, PlaidError } from "./client";
 
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
 const LOWERCASE_SHA256 = /^[0-9a-f]{64}$/;
@@ -45,9 +45,34 @@ const FAILED_KEY_TTL_MS = 60 * 1000;
 const MAX_CACHE_ENTRIES = 32;
 const MAX_AGE_SECONDS = 5 * 60;
 const MAX_FUTURE_SECONDS = 60;
+
+/** Caps failed and in-flight outbound Plaid key-fetch calls per isolate over a 30s window to prevent unauthenticated amplification. */
+const UNKNOWN_KID_WINDOW_MS = 30 * 1000;
+const UNKNOWN_KID_MAX_FAILS = 45;
 const keys = new Map<string, CachedKey>();
 const failedKeys = new Map<string, FailedKey>();
 const inFlightKeys = new Map<string, Promise<KeyLookup>>();
+const recentFailedMisses: number[] = [];
+
+function pruneFailedMisses(now: number): void {
+	while (
+		recentFailedMisses.length > 0 &&
+		now - (recentFailedMisses[0] ?? 0) >= UNKNOWN_KID_WINDOW_MS
+	) {
+		recentFailedMisses.shift();
+	}
+}
+
+function allowUnknownKidFetch(now: number): boolean {
+	pruneFailedMisses(now);
+
+	return recentFailedMisses.length + inFlightKeys.size < UNKNOWN_KID_MAX_FAILS;
+}
+
+function recordFailedMiss(now: number): void {
+	pruneFailedMisses(now);
+	recentFailedMisses.push(now);
+}
 
 function setBounded<K, V>(map: Map<K, V>, key: K, value: V): void {
 	if (!map.has(key) && map.size >= MAX_CACHE_ENTRIES) {
@@ -109,6 +134,10 @@ async function verificationKey(
 
 	if (pending) return pending;
 
+	if (!allowUnknownKidFetch(Date.now())) {
+		return { result: "unavailable" };
+	}
+
 	const lookup: Promise<KeyLookup> = (async () => {
 		try {
 			const response = await orThrow(
@@ -127,9 +156,11 @@ async function verificationKey(
 
 			// A key that is not an object has no expiry, so it is refused as an expired one is.
 			if (!isKeyObject(sent) || sent.expired_at !== null) {
+				const now = Date.now();
+				recordFailedMiss(now);
 				setBounded(failedKeys, kid, {
 					result: "invalid",
-					failedAt: Date.now(),
+					failedAt: now,
 				});
 
 				return { result: "invalid" };
@@ -146,13 +177,23 @@ async function verificationKey(
 			setBounded(keys, kid, { key, fetchedAt: Date.now() });
 
 			return { result: "valid", key };
-		} catch {
+		} catch (error) {
+			// Plaid client refusals (e.g. unknown/forged key_id -> INVALID_INPUT / INVALID_REQUEST) are invalid (401), not unavailable (503).
+			const result =
+				error instanceof PlaidError &&
+				(error.error_type === "INVALID_INPUT" ||
+					error.error_type === "INVALID_REQUEST")
+					? "invalid"
+					: "unavailable";
+
+			const now = Date.now();
+			recordFailedMiss(now);
 			setBounded(failedKeys, kid, {
-				result: "unavailable",
-				failedAt: Date.now(),
+				result,
+				failedAt: now,
 			});
 
-			return { result: "unavailable" };
+			return { result };
 		}
 	})();
 

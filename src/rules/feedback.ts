@@ -10,6 +10,9 @@ import { rule, term, unless } from "./terms";
 /** How many messages one sender may store in an hour. */
 export const MAX_FEEDBACK_AN_HOUR = 10;
 
+/** How many messages the whole household may store in an hour across all limiter cookies. */
+export const MAX_HOUSEHOLD_FEEDBACK_AN_HOUR = 20;
+
 export type FeedbackRequest = {
 	/** The form's own id from its cookie, or null when the form has expired. It is not a person. */
 	sender: string | null;
@@ -28,7 +31,10 @@ export type FeedbackRequest = {
 	appVersion: string | null;
 };
 
-export type FeedbackFacts = { sentThisHour: number };
+export type FeedbackFacts = {
+	sentThisHour: number;
+	householdSentThisHour?: number;
+};
 
 /**
  * What the rule saves: the message, good only while the sender still has fewer than `sentThisHourBelow` stored this
@@ -103,7 +109,9 @@ export const sendFeedback = rule({
 		unless(
 			term<Given>(
 				`the sender has stored fewer than ${MAX_FEEDBACK_AN_HOUR} messages this hour`,
-				(g) => g.sentThisHour < MAX_FEEDBACK_AN_HOUR,
+				(g) =>
+					g.sentThisHour < MAX_FEEDBACK_AN_HOUR &&
+					(g.householdSentThisHour ?? 0) < MAX_HOUSEHOLD_FEEDBACK_AN_HOUR,
 			),
 			() => new TooManyThisHour(),
 		),

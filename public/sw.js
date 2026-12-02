@@ -10,14 +10,26 @@ const FALLBACK = {
 	url: "/setup",
 };
 
-/** A path on this site, or the fallback path: never another origin (a `//host` path is another site). */
-const sitePath = (url) =>
-	typeof url === "string" && url.startsWith("/") && !url.startsWith("//")
-		? url
-		: FALLBACK.url;
+/** A path on this site, or the fallback path: never another origin (e.g. `//host` or `/\host`). */
+const sitePath = (url) => {
+	if (typeof url !== "string" || !url.startsWith("/") || url.includes("\\"))
+		return FALLBACK.url;
 
-self.addEventListener("install", () => {
-	self.skipWaiting();
+	const origin = self.location?.origin ?? "https://tally.invalid";
+
+	try {
+		const parsed = new URL(url, origin);
+
+		return parsed.origin === origin
+			? parsed.pathname + parsed.search + parsed.hash
+			: FALLBACK.url;
+	} catch {
+		return FALLBACK.url;
+	}
+};
+
+self.addEventListener("install", (event) => {
+	event.waitUntil(self.skipWaiting());
 });
 
 self.addEventListener("activate", (event) => {

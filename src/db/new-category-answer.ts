@@ -5,6 +5,7 @@ import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { suggestCategoryName } from "../ai/suggest-name";
 import { cleanBankText } from "../clean-bank-text";
+import { householdToday } from "../dates";
 import {
 	activeNamed,
 	fullMessage,
@@ -18,6 +19,9 @@ import { purchaseNamesToAvoid } from "./category-suggestions";
 import { merchantKeySql } from "./merchant-key";
 import { neverSuggestedSql } from "./never-suggest";
 import { maybeNames } from "./schema";
+
+/** Most on-demand Workers AI category-name calls one household can make in a day. */
+export const MAX_DAILY_CATEGORY_NAME_CALLS = 100;
 
 /**
  * The limit's words on the Maybe card: the category form's full message, and the offer to add to one the family has
@@ -108,6 +112,7 @@ export async function suggestedCategoryName(
 	db: D1Database,
 	ai: Ai | undefined,
 	item: { transactionId: number; merchantKey: string; merchant: string },
+	options: { allowAi?: boolean; dailyCap?: number } = {},
 ): Promise<string | null> {
 	// The purchase's raw bank text comes with the same read that checks the Never suggest, so no extra query per card.
 	// Stays raw: the neverSuggestedSql fragment is shared (decision 179).
@@ -137,6 +142,10 @@ export async function suggestedCategoryName(
 	const kept = await keptRow(db, item.transactionId);
 
 	if (kept && kept.key === key) return kept.name;
+
+	// The public demo serves cached/pending names without invoking on-demand Workers AI.
+	if (options.allowAi === false) return null;
+
 	// Claim first: one statement inserts the row, or takes over a kept row whose key is no longer the current one, so
 	// only the winner asks Workers AI. A request that loses the claim reads what is stored: no name while the winner is
 	// still waiting, its name once it is kept. The token names this claim: only it can finish the row, so an answer for a
@@ -158,20 +167,80 @@ export async function suggestedCategoryName(
 	if ((claim.meta.changes ?? 0) === 0)
 		return (await keptRow(db, item.transactionId))?.name ?? null;
 
-	// The store's name and the purchase's cleaned bank text (decision 164), and the family's active categories as choices
-	// (decision 165). A person's own name, note or kind for this purchase is typed text and never leaves the app; no
-	// amount, date or account either.
-	const result = await suggestCategoryName(
-		ai,
-		[item.merchant],
-		await purchaseNamesToAvoid(db),
-		bankText,
-		// Lowest id first: when two labels collide, the first category by id is the one a reply names.
-		[...active].sort((a, b) => a.id - b.id).map((c) => c.name),
-	);
+	const releaseClaim = () =>
+		drizzle(db)
+			.delete(maybeNames)
+			.where(
+				and(
+					eq(maybeNames.transactionId, item.transactionId),
+					eq(maybeNames.claim, token),
+				),
+			)
+			.run();
 
-	// Kept whatever came back, so a failed call or an unusable answer is "no name" and is not asked again either.
-	const name = result.ok ? result.name : null;
+	// Enforce a per-household daily cap before calling Workers AI, and release the claim if any post-claim
+	// D1 call throws so a transient failure never leaves a permanent NULL row cached in maybe_names.
+	let name: string | null = null;
+
+	try {
+		const dailyCap = options.dailyCap ?? MAX_DAILY_CATEGORY_NAME_CALLS;
+
+		if (dailyCap <= 0) {
+			await releaseClaim();
+
+			return null;
+		}
+
+		const dayKey = `maybe_name_calls_${await householdToday(db)}`;
+
+		const quota = await db
+			.prepare(
+				`INSERT INTO household_settings (key, value) VALUES (?, '1')
+				ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
+				WHERE CAST(value AS INTEGER) < ?`,
+			)
+			.bind(dayKey, dailyCap)
+			.run();
+
+		if ((quota.meta.changes ?? 0) === 0) {
+			await releaseClaim();
+
+			return null;
+		}
+
+		// The store's name and the purchase's cleaned bank text (decision 164), and the family's active categories as choices
+		// (decision 165). A person's own name, note or kind for this purchase is typed text and never leaves the app; no
+		// amount, date or account either.
+		const result = await suggestCategoryName(
+			ai,
+			[item.merchant],
+			await purchaseNamesToAvoid(db),
+			bankText,
+			// Lowest id first: when two labels collide, the first category by id is the one a reply names.
+			[...active].sort((a, b) => a.id - b.id).map((c) => c.name),
+		);
+
+		// Release the claim on transient AI failure so a later draw can retry; only an actual model answer (including
+		// "no name") is cached in maybe_names.
+		if (!result.ok) {
+			await releaseClaim();
+
+			return null;
+		}
+
+		// Re-check the categories switch after the in-flight AI call so turning it off stops storing/returning the result.
+		if (!(await readAiSwitches(db)).categories) {
+			await releaseClaim();
+
+			return null;
+		}
+
+		name = result.name;
+	} catch (error) {
+		await releaseClaim().catch(() => {});
+
+		throw error;
+	}
 
 	const done = await drizzle(db)
 		.update(maybeNames)

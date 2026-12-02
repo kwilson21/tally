@@ -36,7 +36,14 @@ export function isPushServiceEndpoint(endpoint: string): boolean {
 	}
 
 	// A URL's port is "" for the default port (443 for https), so a port written out as 443 is the default too.
-	if (url.protocol !== "https:" || url.port !== "") return false;
+	if (
+		url.protocol !== "https:" ||
+		url.port !== "" ||
+		url.username !== "" ||
+		url.password !== "" ||
+		url.hash !== ""
+	)
+		return false;
 	const host = url.hostname.toLowerCase();
 
 	if (EXACT_HOSTS.includes(host)) return true;
