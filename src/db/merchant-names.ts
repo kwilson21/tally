@@ -441,8 +441,15 @@ export const nameStatements = (db: D1Database, save: NameWrite) => [
 	...(save.logKeptGuess
 		? [
 				db
-					.prepare(KEPT_NAME_LOG_SQL)
-					.bind(save.today, save.merchantKey, save.displayName),
+					.prepare(
+						`${KEPT_NAME_LOG_SQL} AND ${NAME_VERSION.replaceAll("?1", "m.raw_name")} IS ?`,
+					)
+					.bind(
+						save.today,
+						save.merchantKey,
+						save.displayName,
+						save.expectedVersion,
+					),
 			]
 		: []),
 	db

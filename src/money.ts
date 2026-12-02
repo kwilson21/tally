@@ -14,6 +14,8 @@ export function toCents(input: string): number {
 	const [whole = "0", fraction = ""] = cleaned.replace("-", "").split(".");
 	const cents = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
 
+	if (cents === 0) return 0;
+
 	return negative ? -cents : cents;
 }
 
