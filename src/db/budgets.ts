@@ -18,7 +18,7 @@ export const THREE_MONTH_AVERAGE_SQL = `WITH monthly AS (
 				FROM (
 					SELECT * FROM transactions WHERE date >= ?4 AND date < ?5
 					UNION ALL
-					SELECT * FROM transactions WHERE +date < ?4 AND refund_of_id > 0
+					SELECT * FROM transactions WHERE (+date < ?4 OR +date >= ?5) AND refund_of_id > 0
 				) t ${COUNTED_JOINS}
 				WHERE ${COUNTED_SPENDING} AND ${countedCategorySql()} = ?6
 					AND ${countedMonthSql()} BETWEEN ?1 AND ?3

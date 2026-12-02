@@ -474,44 +474,22 @@ function raceAfterFiledRead(
 	real: D1Database,
 	race: () => Promise<D1Result>,
 ): D1Database {
-	const bindOf = (stmt: D1PreparedStatement): D1PreparedStatement =>
-		new Proxy(stmt, {
-			get(target, prop) {
-				if (prop !== "first") {
-					const value: unknown = Object(target)[prop];
-
-					return isMethod(value) ? value.bind(target) : value;
-				}
-
-				return async () => {
-					const row = await target.first();
-					await race();
-
-					return row;
-				};
-			},
-		});
+	let raced = false;
 
 	return new Proxy(real, {
 		get(target, prop) {
-			if (prop === "prepare")
-				return (sql: string) => {
-					const stmt = target.prepare(sql);
+			if (prop === "batch") {
+				return async (statements: D1PreparedStatement[]) => {
+					const results = await target.batch(statements);
 
-					if (!sql.includes("c.archived AS archived")) return stmt;
+					if (!raced) {
+						raced = true;
+						await race();
+					}
 
-					return new Proxy(stmt, {
-						get(s, p) {
-							if (p !== "bind") {
-								const value: unknown = Object(s)[p];
-
-								return isMethod(value) ? value.bind(s) : value;
-							}
-
-							return (...args: unknown[]) => bindOf(s.bind(...args));
-						},
-					});
+					return results;
 				};
+			}
 
 			const value: unknown = Object(target)[prop];
 

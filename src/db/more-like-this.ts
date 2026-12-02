@@ -194,28 +194,58 @@ export async function moreFacts(
 ): Promise<MoreFacts> {
 	const ids = JSON.stringify([...new Set(posted)].sort((a, b) => a - b));
 
-	// SAFETY: the batch below lists exactly three statements, so its results are the three D1Results typed here.
-	const [filedNow, tickedNow, version] = (await db.batch([
-		db
-			.prepare(
-				`SELECT f.category_id AS categoryId, fc.name AS categoryName, fc.archived AS archived ${FILED}`,
-			)
-			.bind(filedId),
-		db.prepare(TICKED_NOW).bind(filedId, ids),
-		db.prepare(`SELECT ${MORE_VERSION} AS version`).bind(filedId, ids),
-	])) as [
-		D1Result<{ categoryId: number; categoryName: string; archived: number }>,
-		D1Result<{ id: number; waiting: number }>,
-		D1Result<{ version: string }>,
-	];
+	// Read every fact and MORE_VERSION in one D1 batch (transaction) so peer matching and version agree.
+	// SAFETY: the batch below lists exactly five statements, so its results are the five D1Results typed here.
+	const [filedNow, tickedNow, version, filedRows, candidateRows] =
+		(await db.batch([
+			db
+				.prepare(
+					`SELECT f.category_id AS categoryId, fc.name AS categoryName, fc.archived AS archived ${FILED}`,
+				)
+				.bind(filedId),
+			db.prepare(TICKED_NOW).bind(filedId, ids),
+			db.prepare(`SELECT ${MORE_VERSION} AS version`).bind(filedId, ids),
+			db
+				.prepare(
+					`SELECT t.id, t.raw_name AS rawName, ${merchantKeySql("t")} AS merchantKey, (${jevSaysMixedSql("t")}) AS mixed,
+						${visibleNoteSql(false)} AS whatItWasNote, c.id AS categoryId, c.name AS categoryName, c.archived AS archived
+					FROM transactions t JOIN categories c ON c.id = t.category_id
+					WHERE t.id = ? AND t.category_source = 'user'`,
+				)
+				.bind(filedId),
+			db
+				.prepare(
+					`SELECT t.id, t.date, t.amount_cents AS amountCents, t.raw_name AS rawName, ${merchantKeySql("t")} AS merchantKey,
+						(${jevSaysMixedSql("t")}) AS mixed, ${visibleNoteSql(false)} AS whatItWasNote, ${LABEL_SQL}
+					FROM transactions t ${COUNTED_JOINS} ${JOIN_MERCHANT}
+					WHERE (${WAITING}) OR t.id IN (SELECT value FROM json_each(?))
+					ORDER BY t.date DESC, t.id DESC`,
+				)
+				.bind(JSON.stringify(posted)),
+		])) as [
+			D1Result<{ categoryId: number; categoryName: string; archived: number }>,
+			D1Result<{ id: number; waiting: number }>,
+			D1Result<{ version: string }>,
+			D1Result<FiledRow>,
+			D1Result<CandidateRow>,
+		];
 
-	const filed = await filedRow(db, filedId);
+	const filed = filedRows.results[0] ?? null;
 
 	const group = filed
 		? new Set(
 				sameTextPeers(
 					{ ...filed, mixed: filed.mixed === 1 },
-					await candidates(db, posted),
+					candidateRows.results.map((row) => ({
+						id: row.id,
+						rawName: row.rawName,
+						merchantKey: row.merchantKey,
+						mixed: row.mixed === 1,
+						whatItWasNote: row.whatItWasNote,
+						date: row.date,
+						amountCents: row.amountCents,
+						label: cardLabel(row),
+					})),
 				).map((row) => row.id),
 			)
 		: new Set<number>();

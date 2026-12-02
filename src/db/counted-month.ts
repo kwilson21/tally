@@ -11,8 +11,7 @@
  */
 
 /** True when a transaction is a refund that follows its purchase and its review is still valid. */
-export const FOLLOWS_PURCHASE =
-	"(rp.id IS NOT NULL AND rp.excluded = 0 AND t.amount_cents < 0 AND t.flag_income = 0 AND COALESCE(t.credit_reviewed, 0) = 1)";
+export const FOLLOWS_PURCHASE = `(rp.id IS NOT NULL AND (rp.excluded = 0 OR EXISTS (SELECT 1 FROM bill_payments linked_bill WHERE linked_bill.status = 'linked' AND linked_bill.transaction_id IN (rp.id, rp.parent_id)) OR EXISTS (SELECT 1 FROM planned_expenses linked_plan WHERE linked_plan.transaction_id IN (rp.id, rp.parent_id))) AND t.amount_cents < 0 AND t.flag_income = 0 AND COALESCE(t.credit_reviewed, 0) = 1)`;
 
 /**
  * FOLLOWS_PURCHASE for a linked credit, in TypeScript, for the edit panel and the route, which decide before a
