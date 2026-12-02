@@ -2581,9 +2581,9 @@ describe("a cash entry's date that takes its plan's payment out of the plan's mo
 	});
 
 	it("moving a cash entry's date within the plan's month keeps the link, and the save says nothing about it", async () => {
-		const id = await cashEntry(18000, dateIn(MONTH));
-		const planId = await plan("Car registration", 18000, MONTH, id);
-		const moved = await trigger(editCash(id, `${MONTH}-02`, "180"));
+		const id = await cashEntry(18000, dateIn(LAST_MONTH));
+		const planId = await plan("Car registration", 18000, LAST_MONTH, id);
+		const moved = await trigger(editCash(id, `${LAST_MONTH}-02`, "180"));
 		expect(moved.toast.message).toBe(`Saved ${tidyName(CASH_NAME)}`);
 		expect(moved.announce).toBe(`Saved ${tidyName(CASH_NAME)}.`);
 		expect(await linkOf(planId)).toBe(id);
@@ -2609,13 +2609,17 @@ describe("a cash entry's date that takes its plan's payment out of the plan's mo
 	});
 
 	it("a plan linked to a cash entry before the entry was split keeps its link on a move within the month, and unlinks on a move out", async () => {
-		const id = await cashEntry(30000, dateIn(MONTH));
-		const planId = await plan("Car registration", 18000, MONTH, id);
+		const id = await cashEntry(30000, dateIn(LAST_MONTH));
+		const planId = await plan("Car registration", 18000, LAST_MONTH, id);
 		await splitInTwo(id);
-		const within = await trigger(editCash(id, `${MONTH}-02`, "300"));
+		const within = await trigger(editCash(id, `${LAST_MONTH}-02`, "300"));
 		expect(within.toast.message).toBe(`Saved ${tidyName(CASH_NAME)}`);
 		expect(await linkOf(planId)).toBe(id);
-		const out = await trigger(editCash(id, dateIn(LAST_MONTH), "300"));
+
+		const out = await trigger(
+			editCash(id, dateIn(monthsBefore(LAST_MONTH, 1)), "300"),
+		);
+
 		expect(out.toast.message).toBe(unlinkedWords(CASH_NAME));
 		expect(await linkOf(planId)).toBeNull();
 	});

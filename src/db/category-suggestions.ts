@@ -122,9 +122,9 @@ export async function saveSuggestion(
 			// Stays raw: the eligible fragment and a placeholders() list, in the saveSuggestion batch (decision 179).
 			await db
 				.prepare(
-					`UPDATE transactions SET category_suggestion_id = ? WHERE id IN (${placeholders()}) AND category_confidence >= ? AND jev_none_fit=1 AND jev_category_id IS NULL AND amount_cents>0 AND pending=0 AND excluded=0 AND flag_income=0 AND is_split=0 AND parent_id IS NULL AND category_id IS NULL AND category_source IS NULL AND category_suggestion_id IS NULL`,
+					`UPDATE transactions SET category_suggestion_id = ? WHERE id IN (${placeholders()}) AND category_confidence >= ? AND jev_none_fit=1 AND jev_category_id IS NULL AND amount_cents>0 AND pending=0 AND excluded=0 AND flag_income=0 AND is_split=0 AND parent_id IS NULL AND category_id IS NULL AND category_source IS NULL AND category_suggestion_id IS NULL AND EXISTS (SELECT 1 FROM category_suggestions WHERE id = ? AND status = 'pending')`,
 				)
-				.bind(existing.id, JSON.stringify(ids), JEV_THRESHOLD)
+				.bind(existing.id, JSON.stringify(ids), JEV_THRESHOLD, existing.id)
 				.run();
 
 			return existing.id;
@@ -180,9 +180,9 @@ export async function saveSuggestion(
 		// Stays raw: the shared eligible fragment (decision 179).
 		await db
 			.prepare(
-				`UPDATE transactions SET category_suggestion_id=? WHERE ${eligible}`,
+				`UPDATE transactions SET category_suggestion_id=? WHERE ${eligible} AND EXISTS (SELECT 1 FROM category_suggestions WHERE id = ? AND status = 'pending')`,
 			)
-			.bind(existing.id, JSON.stringify(ids), JEV_THRESHOLD)
+			.bind(existing.id, JSON.stringify(ids), JEV_THRESHOLD, existing.id)
 			.run();
 
 		return existing.id;
