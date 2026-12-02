@@ -8,6 +8,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
 import * as SchemaIssue from "effect/SchemaIssue";
+import { MAX_CENTS_PER_AMOUNT } from "../budget";
 import { readAtEdge, readText } from "../edge";
 import { toCents } from "../money";
 
@@ -130,7 +131,8 @@ function centsOf(text: string): number | null {
 	try {
 		const cents = toCents(text);
 
-		if (!Number.isSafeInteger(cents)) return null;
+		if (!Number.isSafeInteger(cents) || Math.abs(cents) > MAX_CENTS_PER_AMOUNT)
+			return null;
 
 		return cents === 0 ? 0 : cents;
 	} catch {

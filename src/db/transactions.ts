@@ -62,6 +62,7 @@ import {
 	followsPurchase,
 	INCLUDED,
 	INCLUDED_ROW,
+	includedSql,
 	isIncluded,
 	jevAsksAboutSql,
 	markedTransferSql,
@@ -941,9 +942,9 @@ export async function refundPurchases(
 	if (!isRefund && refund.refundOfId == null) return [];
 
 	const { results } = await db
-		.prepare(`SELECT t.id,t.date,t.amount_cents AS amountCents,t.category_id AS categoryId,c.name AS categoryName,t.excluded
+		.prepare(`SELECT t.id,t.date,t.amount_cents AS amountCents,t.category_id AS categoryId,c.name AS categoryName,CASE WHEN ${includedSql("t")} THEN 0 ELSE 1 END AS excluded
 		FROM transactions t LEFT JOIN categories c ON c.id=t.category_id
-		WHERE t.id = ?1 OR (?2 AND t.amount_cents>0 AND t.is_split=0 AND t.excluded=0
+		WHERE t.id = ?1 OR (?2 AND t.amount_cents>0 AND t.is_split=0 AND ${includedSql("t")}
 			AND EXISTS (SELECT 1 FROM transactions r WHERE r.id=?4 AND ${sameMerchantSql("t", "r")})
 			AND t.date<=?3 AND t.date>=date(?3,'-90 days') AND t.id!=?4
 			AND t.amount_cents > ${refundedByOthersSql("t.id", "?4")})
@@ -1249,7 +1250,7 @@ export async function saveEdit(
 ): Promise<SaveEditResult> {
 	const current = await db
 		.prepare(
-			`SELECT ${merchantKeySql("transactions")} AS merchantKey, raw_name AS rawName, amount_cents AS amountCents, category_id AS categoryId, category_source AS categorySource, flag_income AS income, income_source AS incomeSource, credit_reviewed AS creditReviewed, credit_reviewed_by AS creditReviewedBy, flag_transfer AS flagTransfer, COALESCE(${isPlaidTransferSql("transactions.plaid_category")}, 0) AS plaidTransfer, excluded, excluded_source AS excludedSource, parent_id AS parentId, ${paysBillSql("transactions")} AS paysBill, ${paysPlanSql("transactions")} AS paysPlan, (SELECT rp.excluded FROM transactions rp WHERE rp.id = transactions.refund_of_id) AS purchaseExcluded, refund_of_id AS refundOfId, is_split AS isSplit, note, note_state AS noteState, kind, kind_guessed AS kindGuessed, for_person_id AS forPersonId, for_person_guessed AS forPersonGuessed FROM transactions WHERE id = ?`,
+			`SELECT ${merchantKeySql("transactions")} AS merchantKey, raw_name AS rawName, amount_cents AS amountCents, category_id AS categoryId, category_source AS categorySource, flag_income AS income, income_source AS incomeSource, credit_reviewed AS creditReviewed, credit_reviewed_by AS creditReviewedBy, flag_transfer AS flagTransfer, COALESCE(${isPlaidTransferSql("transactions.plaid_category")}, 0) AS plaidTransfer, excluded, excluded_source AS excludedSource, parent_id AS parentId, ${paysBillSql("transactions")} AS paysBill, ${paysPlanSql("transactions")} AS paysPlan, (SELECT CASE WHEN ${includedSql("rp")} THEN 0 ELSE 1 END FROM transactions rp WHERE rp.id = transactions.refund_of_id) AS purchaseExcluded, refund_of_id AS refundOfId, is_split AS isSplit, note, note_state AS noteState, kind, kind_guessed AS kindGuessed, for_person_id AS forPersonId, for_person_guessed AS forPersonGuessed FROM transactions WHERE id = ?`,
 		)
 		.bind(id)
 		.first<{

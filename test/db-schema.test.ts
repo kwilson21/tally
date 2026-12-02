@@ -19,49 +19,23 @@ import * as schemaModule from "../src/db/schema";
 import {
 	AI_LOG_KIND_VALUES,
 	accounts,
-	aiLog,
 	BILL_FREQUENCY_VALUES,
 	BILL_PAYMENT_MATCHED_BY_VALUES,
 	BILL_PAYMENT_STATUS_VALUES,
-	balanceHistory,
-	bankTextRules,
-	billAmounts,
-	billPayments,
 	bills,
-	budgetAmounts,
 	CATEGORY_SUGGESTION_STATUS_VALUES,
 	CHECK_LISTS,
 	CHECKS,
 	COLLATIONS,
-	cashDeleteHolds,
 	categories,
-	categoryArchivePeriods,
 	categorySuggestions,
-	documents,
-	feedback,
-	forgottenTexts,
-	householdMembers,
-	householdPeople,
-	householdSettings,
-	lookupAnswers,
-	lookupCleared,
 	MAYBE_ANSWER_ANSWER_VALUES,
 	MAYBE_ANSWER_KIND_VALUES,
 	MERCHANT_STATUS_VALUES,
 	maybeAnswers,
-	maybeNames,
-	merchantLookups,
-	merchantLookupTexts,
-	merchantNameFailures,
-	merchantSuggestedNames,
 	merchants,
 	NEVER_SUGGEST_RULE_KIND_VALUES,
-	neverSuggestRules,
 	plaidItems,
-	plannedDeleteHolds,
-	plannedExpenses,
-	pushSubscriptions,
-	savingsGoalAmounts,
 	TABLE_CHECKS,
 	TRANSACTION_KIND_VALUES,
 	transactions,
@@ -176,9 +150,14 @@ function isPlainDefault(value: unknown): value is string | number {
 function liveChecks(createSql: string) {
 	const found: [string, string[]][] = [];
 
-	for (const match of createSql.matchAll(
-		/CHECK\s*\(\s*(\w+)\s+IN\s*\(([^)]*)\)\s*\)/gi,
-	)) {
+	for (const clause of liveCheckClauses(createSql)) {
+		if (clause.column === undefined) continue;
+
+		const match = /^\s*(\w+)\s+IN\s*\(([^()]*)\)\s*$/i.exec(
+			clause.expression.trim(),
+		);
+
+		if (!match) continue;
 		const column = match[1] ?? "";
 		found.push([
 			column,
@@ -593,146 +572,17 @@ async function appTableNames(): Promise<string[]> {
 }
 
 describe("the schema file matches the live database", () => {
-	it("merchants matches the live table", async () => {
-		expect(await drift(merchants, CHECK_LISTS)).toEqual([]);
+	it.each(
+		schemaTables().map((table) => [getTableConfig(table).name, table] as const),
+	)("%s matches the live table", async (_name, table) => {
+		expect(await drift(table, CHECK_LISTS)).toEqual([]);
 	});
 
-	it("merchant_suggested_names matches the live table, its composite key included", async () => {
-		expect(await drift(merchantSuggestedNames, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("lookup_answers matches the live table, its primary key, index and 0/1 CHECK included", async () => {
-		expect(await drift(lookupAnswers, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("lookup_cleared matches the live table, its primary key and 0/1 CHECK included", async () => {
-		expect(await drift(lookupCleared, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("merchant_lookups matches the live table, its status CHECK included", async () => {
-		expect(await drift(merchantLookups, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("merchant_lookup_texts matches the live table, its index and 0/1 CHECK included", async () => {
-		expect(await drift(merchantLookupTexts, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("category_suggestions matches the live table, index included", async () => {
-		expect(await drift(categorySuggestions, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("categories matches the live table, its inline unique and both indexes included", async () => {
-		expect(await drift(categories, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("household_people matches the live table, its inline unique included", async () => {
-		expect(await drift(householdPeople, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("plaid_items matches the live table, its status and flag CHECKs included", async () => {
-		expect(await drift(plaidItems, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("accounts matches the live table, its foreign key, inline unique and partial indexes included", async () => {
-		expect(await drift(accounts, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("transactions matches the live table, its self-references, expression and partial indexes and CHECK lists included", async () => {
-		expect(await drift(transactions, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("bills matches the live table, its three IN lists and its CHECKs that are not IN lists left out", async () => {
-		expect(await drift(bills, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("bill_amounts matches the live table, its composite key and cascade foreign key included", async () => {
-		expect(await drift(billAmounts, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("bill_payments matches the live table, its partial index and two IN lists included", async () => {
-		expect(await drift(billPayments, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("budget_amounts matches the live table, its composite key and cascade foreign key included", async () => {
-		expect(await drift(budgetAmounts, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("savings_goal_amounts matches the live table, its inline unique included", async () => {
-		expect(await drift(savingsGoalAmounts, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("category_archive_periods matches the live table, its partial index included", async () => {
-		expect(await drift(categoryArchivePeriods, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("planned_expenses matches the live table, its SET NULL foreign key and inline unique included", async () => {
-		expect(await drift(plannedExpenses, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("planned_delete_holds matches the live table, its foreign key and 0/1 CHECK included", async () => {
-		expect(await drift(plannedDeleteHolds, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("cash_delete_holds matches the live table, its defaulted column included", async () => {
-		expect(await drift(cashDeleteHolds, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("maybe_names matches the live table, its primary key and CASCADE foreign key included", async () => {
-		expect(await drift(maybeNames, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("balance_history matches the live table, its composite key and CASCADE foreign key included", async () => {
-		expect(await drift(balanceHistory, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("bank_text_rules matches the live table, its inline unique and CASCADE foreign key included", async () => {
-		expect(await drift(bankTextRules, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("forgotten_texts matches the live table, its inline unique and SET NULL foreign key included", async () => {
-		expect(await drift(forgottenTexts, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("ai_log matches the live table, its two partial unique indexes and both CHECK lists included", async () => {
-		expect(await drift(aiLog, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("documents matches the live table, its inline unique and CHECK that is not an IN list left out", async () => {
-		expect(await drift(documents, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("feedback matches the live table, its sixteen columns and index included", async () => {
-		expect(await drift(feedback, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("household_members matches the live table, its text primary key included", async () => {
-		expect(await drift(householdMembers, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("household_settings matches the live table, its text primary key included", async () => {
-		expect(await drift(householdSettings, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("maybe_answers matches the live table, its REAL column, index and both CHECK lists included", async () => {
-		expect(await drift(maybeAnswers, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("merchant_name_failures matches the live table, its text primary key included", async () => {
-		expect(await drift(merchantNameFailures, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("never_suggest_rules matches the live table, its composite unique index and CHECK list included", async () => {
-		expect(await drift(neverSuggestRules, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("push_subscriptions matches the live table, its inline unique and index included", async () => {
-		expect(await drift(pushSubscriptions, CHECK_LISTS)).toEqual([]);
-	});
-
-	it("the CHECKS, TABLE_CHECKS and COLLATIONS records name only described tables", () => {
+	it("the CHECK_LISTS, CHECKS, TABLE_CHECKS and COLLATIONS records name only described tables", () => {
 		const described = schemaTables().map((table) => getTableConfig(table).name);
 
 		const named = [
+			...Object.keys(CHECK_LISTS),
 			...Object.keys(CHECKS),
 			...Object.keys(TABLE_CHECKS),
 			...Object.keys(COLLATIONS).map((key) => key.split(".")[0] ?? ""),

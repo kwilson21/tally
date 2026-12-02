@@ -366,6 +366,8 @@ export function calculateBillTotals({
 	for (const occurrence of thisMonthOccurrences) {
 		if (!activeIds.has(occurrence.billId)) continue;
 
+		if (occurrence.status === "paid") continue;
+
 		if (occurrence.dueDate.startsWith(month))
 			stillToPayCents += unpaidCents(occurrence);
 	}
