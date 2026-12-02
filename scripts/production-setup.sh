@@ -106,6 +106,10 @@ step "12. Notification keys (optional)" \
 	"Makes the keys that let each device get a notification, and saves them as two secrets. Setting new keys makes every device turn notifications on again. Answer s to skip." \
 	push_keys
 
+step "13. Resend API key (optional)" \
+	"Paste your Resend API key to enable Idempotency-Key deduplication for ready emails alongside Cloudflare Email Routing. Answer s to skip." \
+	pnpm exec wrangler secret put RESEND_API_KEY --name "$WORKER"
+
 # Deploys only once every setting from steps 2–10 is set and step 11 left nothing to apply,
 # so a skipped step can't put Tally live without its sign-in check or its tables.
 REQUIRED="PLAID_CLIENT_ID PLAID_SECRET TOKEN_ENCRYPTION_KEY JEV_API_KEY PLAID_ENV PLAID_WEBHOOK_URL FEEDBACK_GITHUB_TOKEN ACCESS_TEAM_DOMAIN ACCESS_AUD"
@@ -143,7 +147,7 @@ deploy_when_ready() {
 	APP_VERSION="$release $sha" pnpm exec cf deploy --mode "$MODE" --message "$release $sha"
 }
 
-step "13. Deploy" \
+step "14. Deploy" \
 	"Checks every setting is set, the tables are built and this is a clean checkout of origin/main, then puts Tally live at https://$HOST. The first deploy also creates its DNS record and certificate." \
 	deploy_when_ready
 

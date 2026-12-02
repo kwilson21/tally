@@ -30,6 +30,7 @@ export function bankWords(state: BankState, transactions: number): string {
 export function YourBanks({
 	banks,
 	today,
+	timeZone,
 	polls = true,
 	keepPolling = false,
 	step,
@@ -37,6 +38,7 @@ export function YourBanks({
 }: {
 	banks: YourBank[];
 	today: string;
+	timeZone?: string;
 	/** False for a picture on the proposals page, which fires nothing by itself (#448): the rows draw, the list doesn't poll. */
 	polls?: boolean;
 	/** Poll while Tally sorts too, not only while a bank is read (decision 146). */
@@ -46,7 +48,10 @@ export function YourBanks({
 	/** Swaps the list in for the one the page shows, out of band (the presence check-in's answer, decision 146). */
 	oob?: boolean;
 }) {
-	const states = banks.map((bank) => ({ bank, state: bankState(bank, today) }));
+	const states = banks.map((bank) => ({
+		bank,
+		state: bankState(bank, today, timeZone),
+	}));
 
 	const polling =
 		polls &&

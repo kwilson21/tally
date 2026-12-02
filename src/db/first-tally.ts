@@ -119,6 +119,12 @@ export type FirstTally = {
 		}
 	>;
 	/**
+	 * Per-address ready-email failure tracking keyed by the address's SHA-256 hash: how many attempts failed and the
+	 * earliest UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) to try again, capping permanent failures so they do not hammer
+	 * providers every minute. Cleared when delivery succeeds.
+	 */
+	readyFailed?: Record<string, { count: number; nextTryAt: string }>;
+	/**
 	 * The savings question's answer (decision 135, #721): the goal's cents the household kept, or "skipped" for Not now. Set
 	 * once, when the question is answered or when the budgets stroke is drawn with a goal above $0 (savingsCopyStatement); a
 	 * take-back keeps it, as it keeps the budgets. Absent until then.
@@ -171,6 +177,11 @@ const DayOrNull = Schema.NullOr(Schema.String);
 const BillsSchema = Schema.Struct({ kept: Cents, cents: Cents });
 
 const ReAskSchema = Schema.Struct({ bank: Schema.String });
+
+const ReadyFailedSchema = Schema.Struct({
+	count: Cents,
+	nextTryAt: Schema.String,
+});
 
 const SavingsSchema = Schema.Union([Schema.Literal("skipped"), Cents]);
 
@@ -308,6 +319,11 @@ export function parseFirstTally(value: string): FirstTally {
 		record.heldReadyEmail = pickEntries(parsed.heldReadyEmail, (entry) =>
 			// SAFETY: a stored heldReadyEmail entry is an object written by the ready-email code, and readReadyEmail reads that shape.
 			isObject(entry) ? (entry as HeldReadyEmail) : undefined,
+		);
+
+	if (isObject(parsed.readyFailed))
+		record.readyFailed = pickEntries(parsed.readyFailed, (entry) =>
+			partOf(ReadyFailedSchema, entry),
 		);
 
 	const savings = partOf(SavingsSchema, parsed.savings);

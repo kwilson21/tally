@@ -170,7 +170,11 @@ export async function likelyTransactions(
 	categoryName: string,
 	today: string,
 ): Promise<LikelyRow[]> {
-	const { names: namesOn, details: detailsOn } = await readAiSwitches(db);
+	const {
+		categories: categoriesOn,
+		names: namesOn,
+		details: detailsOn,
+	} = await readAiSwitches(db);
 
 	// Stays raw: LIKELY_SELECT, LIKELY_WHERE and LIKELY_LIMIT are shared strings (decision 179).
 	const { results } = await db
@@ -211,7 +215,8 @@ export async function likelyTransactions(
 				excluded: !!row.excluded,
 				income: !!row.income,
 				creditReviewed: !!row.creditReviewed,
-				maybeCategoryNew: !!row.maybeCategoryNew,
+				maybeCategoryName: categoriesOn ? row.maybeCategoryName : null,
+				maybeCategoryNew: categoriesOn && !!row.maybeCategoryNew,
 				paysBill: !!row.paysBill,
 				paysPlan: !!row.paysPlan,
 				pending: !!row.pending,

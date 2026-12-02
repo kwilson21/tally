@@ -111,6 +111,24 @@ export function SortBar({ sorted, total }: { sorted: number; total: number }) {
 	);
 }
 
+/** Secondary link to Settings shown inline inside #setup-next only when sorting takes longer than usual (`step === "slow"`). */
+export function SlowSettingsLink({
+	step,
+}: {
+	step: ReturnType<typeof readingStep>;
+}) {
+	if (step !== "slow") return null;
+
+	return (
+		<>
+			{" "}
+			<a href="/settings" class="text-accent underline">
+				Open Settings
+			</a>
+		</>
+	);
+}
+
 /**
  * The screen. `bankLine` is a connected bank that stopped syncing or needs signing in (src/stale-bank.ts), with its Fix
  * (BankBehind). `yourBanks` are the connected banks' rows (YourBanks). `notify` is Notify me on this device (decision 149),
@@ -133,6 +151,7 @@ export function SetupReading({
 	yourBanks?: {
 		banks: YourBank[];
 		today: string;
+		timeZone?: string;
 		polls?: boolean;
 		keepPolling?: boolean;
 	};
@@ -176,6 +195,7 @@ export function SetupReading({
 			</div>
 			<p id="setup-next" class="mt-3 text-muted">
 				{readingNextLine(view, Boolean(bankLine))}
+				<SlowSettingsLink step={step} />
 			</p>
 			{notify && (
 				<NotifyControl
@@ -189,6 +209,7 @@ export function SetupReading({
 				<YourBanks
 					banks={yourBanks.banks}
 					today={yourBanks.today}
+					timeZone={yourBanks.timeZone}
 					polls={yourBanks.polls}
 					keepPolling={yourBanks.keepPolling}
 					step={step}

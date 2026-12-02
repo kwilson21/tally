@@ -593,7 +593,30 @@ async function readGroup(
 				limit: allMembers.length,
 			});
 
-			const waitingById = new Map(waiting.map((mark) => [mark.id, mark]));
+			// A retried read step sees rows whose Maybe marks Attempt 1 already cleared to NULL in D1 before
+			// failing; recover original marks from the run's durable snapshots so retries stay idempotent.
+			const snapshotById = new Map(
+				run.snapshots.map((snap) => [snap.id, snap]),
+			);
+
+			const waitingById = new Map(
+				waiting.map((mark) => {
+					const snap = snapshotById.get(mark.id);
+
+					return [
+						mark.id,
+						mark.confidence === null && snap
+							? {
+									...mark,
+									confidence: snap.category_confidence,
+									mixed: mark.mixed ?? snap.jev_mixed,
+									also: mark.also ?? snap.jev_also_category_id,
+								}
+							: mark,
+					];
+				}),
+			);
+
 			const leaderMarks: ReaskMark[] = [];
 			const followerMarks: ReaskMark[] = [];
 			const followersOf = new Map<number, number[]>();

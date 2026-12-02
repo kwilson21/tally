@@ -45,7 +45,9 @@ export async function startSorting(
 	if (!env.JEV_API_KEY && !params.night) return false;
 
 	try {
-		await env.SORT.create({ params });
+		await env.SORT.create(
+			params.night ? { id: `night-${params.night}`, params } : { params },
+		);
 
 		return true;
 	} catch (error) {

@@ -397,6 +397,7 @@ export async function listTransactions(
 	matched: SearchMatch;
 }> {
 	const {
+		categories: categoriesOn,
 		names: namesOn,
 		details: detailsOn,
 		income: incomeOn,
@@ -562,6 +563,8 @@ export async function listTransactions(
 				planName: r.planName,
 				income: r.income === 1,
 				incomeConfidence: incomeOn ? r.incomeConfidence : null,
+				maybeCategoryName: categoriesOn ? r.maybeCategoryName : null,
+				maybeCategoryNew: categoriesOn && Boolean(r.maybeCategoryNew),
 				creditReviewed: r.creditReviewed === 1,
 				isSplit: r.isSplit === 1,
 				followsPurchase: r.followsPurchase === 1,
@@ -1094,7 +1097,13 @@ export async function getTransaction(
 	} = r;
 
 	const switches = await readAiSwitches(db);
-	const { names: namesOn, details: detailsOn, income: incomeOn } = switches;
+
+	const {
+		categories: categoriesOn,
+		names: namesOn,
+		details: detailsOn,
+		income: incomeOn,
+	} = switches;
 
 	const merchant = {
 		stored: suggestedNames,
@@ -1130,6 +1139,10 @@ export async function getTransaction(
 		planName: r.planName,
 		income: r.income === 1,
 		incomeConfidence: incomeOn ? r.incomeConfidence : null,
+		maybeCategoryName: categoriesOn ? row.maybeCategoryName : null,
+		maybeCategoryNew: categoriesOn && Boolean(row.maybeCategoryNew),
+		suggestedCategoryId: categoriesOn ? row.suggestedCategoryId : null,
+		suggestedCategoryName: categoriesOn ? row.suggestedCategoryName : null,
 		creditReviewed: r.creditReviewed === 1,
 		note: r.noteGuessed === 1 && !detailsOn ? null : r.note,
 		noteGuessed: r.noteGuessed === 1 && detailsOn,
@@ -1143,7 +1156,7 @@ export async function getTransaction(
 		isSplit: r.isSplit === 1,
 		followsPurchase: r.followsPurchase === 1,
 		pending: r.pending === 1,
-		jevSaysMixed: r.jevSaysMixed === 1,
+		jevSaysMixed: categoriesOn && r.jevSaysMixed === 1,
 		markedTransfer: r.markedTransfer === 1,
 		lineGuess: r.lineGuess === 1,
 		lookupLine: linesShown(switches) ? (r.lookupLine ?? null) : null,
@@ -3203,6 +3216,10 @@ export function waitingForJevSql({
 	return `FROM transactions t
 		${COUNTED_JOINS}
 		WHERE t.plaid_transaction_id IS NOT NULL AND t.jev_failed_at IS NULL
+			AND NOT EXISTS (
+				SELECT 1 FROM accounts wa JOIN plaid_items wpi ON wpi.id = wa.plaid_item_id
+				WHERE wa.id = t.account_id AND wpi.disconnected_at IS NOT NULL
+			)
 			AND NOT ${FOLLOWS_PURCHASE} AND ${NEEDS_JEV_CLASSIFICATION}
 			AND (${asked})`;
 }

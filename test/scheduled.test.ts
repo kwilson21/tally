@@ -195,6 +195,7 @@ describe("scheduled handler", () => {
 		// The 09:00 run starts the night's instance even with no Jev key: its names and suggestions need none.
 		expect(create).toHaveBeenCalledTimes(1);
 		expect(create).toHaveBeenCalledWith({
+			id: `night-${day}`,
 			params: { bySync: false, rulesApplied: false, night: day },
 		});
 
@@ -434,9 +435,11 @@ describe("scheduled handler: which run a cron starts", () => {
 		await seedWaiting();
 		create.mockClear();
 		expect(await fire("0 9 * * *")).toEqual({ jev: 0, names: 0 });
+		const nightDay = utcDay(Date.now());
 		expect(create).toHaveBeenCalledTimes(1);
 		expect(create).toHaveBeenCalledWith({
-			params: { bySync: false, rulesApplied: false, night: utcDay(Date.now()) },
+			id: `night-${nightDay}`,
+			params: { bySync: false, rulesApplied: false, night: nightDay },
 		});
 		vi.restoreAllMocks();
 	});
@@ -1184,9 +1187,9 @@ describe("scheduled handler: each run stays under D1's 1,000 queries", () => {
 		).toEqual(["new"]);
 		expect(many).toBeLessThan(100);
 		expect(many).toBe(few);
-		// The cash cleanup is one statement, whatever the count: the 09:00 run keeps no first-night sync any more (decision 148).
-		expect(few).toBe(1);
-		expect(many).toBe(1);
+		// Both delete-hold cleanups (cash and planned) are one statement each, whatever the count.
+		expect(few).toBe(2);
+		expect(many).toBe(2);
 	});
 
 	/** `n` charges nobody has sorted or named, each from a store of its own. */
@@ -1460,6 +1463,7 @@ describe("scheduled handler: the 09:00 run keeps no first-night sync (decision 1
 			runAt("2026-10-13T09:00:00Z"),
 		);
 		expect(night.create).toHaveBeenCalledWith({
+			id: "night-2026-10-13",
 			params: { bySync: false, rulesApplied: false, night: "2026-10-13" },
 		});
 		const record = await readFirstTally(env.DB);

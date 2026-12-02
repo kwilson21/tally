@@ -1,6 +1,6 @@
 import { type Context, Hono } from "hono";
 import { addressOf } from "../address";
-import { householdToday } from "../dates";
+import { householdTimeZone, householdToday } from "../dates";
 import { bankSyncs } from "../db/accounts";
 import { numberOf } from "../edge-kinds";
 import { readFinish, settleAndLoad } from "../first-tally/first-page";
@@ -23,6 +23,7 @@ import {
 	readingStatus,
 	readingStep,
 	SetupReading,
+	SlowSettingsLink,
 	SortBar,
 } from "../views/setup-reading";
 import { SetupWelcome, WELCOME_HEADING } from "../views/setup-welcome";
@@ -66,6 +67,7 @@ const READING_STEPS = ["reading", "sorting", "slow", "run"] as const;
  */
 export async function readHomeSetup(db: D1Database) {
 	const today = await householdToday(db);
+	const timeZone = await householdTimeZone(db);
 	const banks = await readYourBanks(db);
 
 	const flagged = flaggedBanks(
@@ -76,11 +78,12 @@ export async function readHomeSetup(db: D1Database) {
 			lastSyncedAt: bank.lastSyncedAt,
 		})),
 		today,
+		timeZone,
 	);
 
 	const setup = await readSetup(db, { today, flagged });
 
-	return { today, banks, flagged, setup };
+	return { today, timeZone, banks, flagged, setup };
 }
 
 /**
@@ -174,7 +177,12 @@ export async function redrawSetup(
 		<SetupReading
 			view={setup}
 			bankLine={homeBankNotice(flagged, today)?.words}
-			yourBanks={{ banks, today, keepPolling: setup.refreshes }}
+			yourBanks={{
+				banks,
+				today,
+				timeZone: read.timeZone,
+				keepPolling: setup.refreshes,
+			}}
 			notify={pushKeys ? { vapidKey: pushKeys.publicKey } : undefined}
 			linkBank={anotherBankLink(c.env)}
 			focusStatus
@@ -191,7 +199,10 @@ export async function redrawSetup(
 setupRoute.get("/setup", async (c) => {
 	if (c.env.DEMO === "true") return c.notFound();
 	const today = await householdToday(c.env.DB);
-	const flagged = flaggedBanks(await bankSyncs(c.env.DB), today);
+	const timeZone = await householdTimeZone(c.env.DB);
+
+	const flagged = flaggedBanks(await bankSyncs(c.env.DB), today, timeZone);
+
 	const view = await readSetup(c.env.DB, { today, flagged });
 
 	if (!view) {
@@ -242,7 +253,7 @@ setupRoute.get("/setup", async (c) => {
 			<SetupReading
 				view={view}
 				bankLine={homeBankNotice(flagged, today)?.words}
-				yourBanks={{ banks, today, keepPolling: view.refreshes }}
+				yourBanks={{ banks, today, timeZone, keepPolling: view.refreshes }}
 				notify={pushNotify}
 				linkBank={plaidButton ? anotherBankLink(c.env) : undefined}
 			/>
@@ -275,6 +286,7 @@ export function ReadingSwaps({
 			</div>
 			<p id="setup-next" hx-swap-oob="innerHTML">
 				{readingNextLine(view, bankLine)}
+				<SlowSettingsLink step={step} />
 			</p>
 			<div id="setup-email" hx-swap-oob="innerHTML">
 				<EmailLine emailed={view.emailed} />
@@ -294,11 +306,14 @@ export function ReadingSwaps({
 setupRoute.get("/setup/banks", async (c) => {
 	if (c.env.DEMO === "true") return c.body(null, 204);
 	const read = await readHomeSetup(c.env.DB);
-	const { today, banks, flagged, setup } = read;
+	const { today, timeZone, banks, flagged, setup } = read;
 	const shown = idsIn(c.req.query("in"));
 
 	const arrived = banks
-		.filter((bank) => bankState(bank, today) === "in" && !shown.has(bank.id))
+		.filter(
+			(bank) =>
+				bankState(bank, today, timeZone) === "in" && !shown.has(bank.id),
+		)
 		.map(inSentence);
 
 	const said = arrived.join(" ");
@@ -325,6 +340,7 @@ setupRoute.get("/setup/banks", async (c) => {
 			<YourBanks
 				banks={banks}
 				today={today}
+				timeZone={timeZone}
 				keepPolling={setup.refreshes}
 				step={stepNow}
 			/>
