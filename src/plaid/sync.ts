@@ -784,44 +784,8 @@ export async function syncItem(
 				}
 			};
 
-			for (const [index, transaction] of added.entries()) {
-				pushPendingLink(transaction, index);
-			}
-
 			const isWireText = Schema.is(Schema.String);
 			const isOptionalWireText = Schema.is(Schema.NullishOr(Schema.String));
-
-			for (const transaction of page.modified) {
-				if (
-					isWireText(transaction.pending_transaction_id) &&
-					transaction.pending_transaction_id.length > 0
-				)
-					pushPendingLink(transaction);
-			}
-
-			if (allChanges.length > 0) {
-				// Deduplicate by plaid_transaction_id (last wins, matching sequential execution) for the page-level pre-update pass.
-				const byId = new Map<string, PlaidTransaction>();
-
-				for (const transaction of allChanges) {
-					byId.set(transaction.transaction_id, transaction);
-				}
-
-				const changesJson = JSON.stringify(
-					[...byId.values()].map((transaction) => [
-						transaction.transaction_id,
-						plaidAmountToCents(transaction.amount),
-						transaction.date,
-						transaction.name,
-						merchantNameOf(transaction),
-						transaction.personal_finance_category?.primary ?? null,
-					]),
-				);
-
-				statements.push(
-					...pagePreUpdateStatements(env, itemRowId, lockId, changesJson),
-				);
-			}
 
 			const isPlainModifiedTx = (transaction: PlaidTransaction): boolean =>
 				isWireText(transaction.transaction_id) &&
@@ -834,68 +798,188 @@ export async function syncItem(
 			const isPlainSyncedTx = (transaction: PlaidTransaction): boolean =>
 				isWireText(transaction.account_id) && isPlainModifiedTx(transaction);
 
+			const changeTuple = (transaction: PlaidTransaction) => [
+				transaction.transaction_id,
+				plaidAmountToCents(transaction.amount),
+				transaction.date,
+				transaction.name,
+				merchantNameOf(transaction),
+				transaction.personal_finance_category?.primary ?? null,
+			];
+
+			const modifiedUpdateBody = `UPDATE transactions SET
+			   date = row.dt,
+			   split_removed_from_cents = CASE WHEN transactions.is_split = 1 AND transactions.amount_cents != row.cents THEN transactions.amount_cents ELSE transactions.split_removed_from_cents END,
+			   ${setCategoryClearedByBankSql(columnOf("transactions"), {
+						amount: "transactions.amount_cents != row.cents",
+						merchant: `${merchantKeySql("transactions")} != row.newKey`,
+					})},
+			   ${clearJevAnswersOnAmountChange("transactions.amount_cents != row.cents")},
+			   is_split = CASE WHEN transactions.is_split = 1 AND transactions.amount_cents != row.cents THEN 0 ELSE transactions.is_split END,
+			   amount_cents = row.cents, raw_name = row.raw, merchant_name = row.merch,
+			   plaid_category = row.pcat, plaid_detailed_category = row.pdcat, pending = row.pend,
+			   ${plaidTransferRuleSql("row.pcat", "row.cents")},
+			   flag_income = ${syncedIncomeFlagSql("transactions", "row.pcat", "row.cents")},
+			   income_source = CASE WHEN transactions.income_source = 'jev' AND transactions.amount_cents != row.cents THEN NULL ELSE transactions.income_source END,
+			   credit_reviewed = CASE WHEN transactions.credit_reviewed_by = 'user' THEN transactions.credit_reviewed WHEN transactions.amount_cents = row.cents THEN transactions.credit_reviewed WHEN row.cents < 0 THEN 0 ELSE 1 END,
+			   credit_reviewed_by = CASE WHEN transactions.credit_reviewed_by = 'jev' AND transactions.amount_cents != row.cents THEN NULL ELSE transactions.credit_reviewed_by END,
+			   updated_at = datetime('now')
+			 FROM row
+			 WHERE transactions.plaid_transaction_id = row.pid AND ${OWNS_LOCK}`;
+
+			const addedIds = new Set(added.map((t) => t.transaction_id));
+
+			const hasDuplicateIds =
+				allChanges.length !==
+				new Set(allChanges.map((t) => t.transaction_id)).size;
+
+			const samePagePendingPair =
+				addedIds.size > 0 &&
+				allChanges.some(
+					(t) =>
+						!t.pending &&
+						isWireText(t.pending_transaction_id) &&
+						addedIds.has(t.pending_transaction_id),
+				);
+
+			// Use the 1-statement json_each(?) page fast path whenever every transaction_id on the page is unique,
+			// no pending+posted pair shares this page, and all wire text fields are plain strings; otherwise fall back
+			// to exact sequential per-row execution so last-wins, same-page pending rekeys, and D1 bind checks match.
+			const useBulkPageBatch =
+				!hasDuplicateIds &&
+				!samePagePendingPair &&
+				added.every(isPlainSyncedTx) &&
+				page.modified.every(isPlainModifiedTx);
+
 			const addedUpsertIndices: number[] = [];
 
-			if (added.length > 0 && added.every(isPlainSyncedTx)) {
-				addedUpsertIndices.push(statements.length);
+			if (useBulkPageBatch) {
+				for (const [index, transaction] of added.entries()) {
+					pushPendingLink(transaction, index);
+				}
 
-				const addedJson = JSON.stringify(
-					added.map((transaction) => [
-						transaction.transaction_id,
-						transaction.account_id,
-						transaction.date,
-						plaidAmountToCents(transaction.amount),
-						transaction.name,
-						merchantNameOf(transaction),
-						transaction.personal_finance_category?.primary ?? null,
-						transaction.personal_finance_category?.detailed ?? null,
-						transaction.pending ? 1 : 0,
-					]),
-				);
+				for (const transaction of page.modified) {
+					if (
+						isWireText(transaction.pending_transaction_id) &&
+						transaction.pending_transaction_id.length > 0
+					)
+						pushPendingLink(transaction);
+				}
 
-				statements.push(
-					env.DB.prepare(
-						`WITH row(pid, acc, dt, cents, raw, merch, pcat, pdcat, pend) AS (
-						   SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'),
-						          json_extract(value, '$[3]'), json_extract(value, '$[4]'), json_extract(value, '$[5]'),
-						          json_extract(value, '$[6]'), json_extract(value, '$[7]'), json_extract(value, '$[8]')
-						   FROM json_each(?)
-						 )
-						 INSERT INTO transactions
-						   (plaid_transaction_id, account_id, date, amount_cents, raw_name, merchant_name, plaid_category, plaid_detailed_category, credit_reviewed, flag_income, excluded, excluded_source, pending)
-						 SELECT r.pid, a.id, r.dt, r.cents, r.raw, r.merch, r.pcat, r.pdcat,
-						   CASE WHEN r.cents < 0 THEN 0 ELSE 1 END,
-						   CASE WHEN r.pcat = '${PLAID_INCOME_CATEGORY}' AND r.cents < 0 THEN 1 ELSE 0 END,
-						   CASE WHEN ${isPlaidTransferSql("r.pcat")} THEN 1 ELSE 0 END,
-						   CASE WHEN ${isPlaidTransferSql("r.pcat")} THEN 'plaid' ELSE NULL END,
-						   r.pend
-						 FROM row r JOIN accounts a ON a.plaid_account_id = r.acc
-						 WHERE ${OWNS_LOCK}
-						 ON CONFLICT(plaid_transaction_id) DO UPDATE SET
-						   date = excluded.date,
-						   flag_income = ${syncedIncomeFlagSql("transactions", "excluded.plaid_category", "excluded.amount_cents")},
-						   income_source = CASE WHEN transactions.income_source = 'jev' AND transactions.amount_cents != excluded.amount_cents THEN NULL ELSE transactions.income_source END,
-						   credit_reviewed = CASE WHEN transactions.credit_reviewed_by = 'user' THEN transactions.credit_reviewed WHEN transactions.amount_cents = excluded.amount_cents THEN transactions.credit_reviewed WHEN excluded.amount_cents < 0 THEN 0 ELSE 1 END,
-						   credit_reviewed_by = CASE WHEN transactions.credit_reviewed_by = 'jev' AND transactions.amount_cents != excluded.amount_cents THEN NULL ELSE transactions.credit_reviewed_by END,
-						   split_removed_from_cents = CASE WHEN transactions.is_split = 1 AND transactions.amount_cents != excluded.amount_cents THEN transactions.amount_cents ELSE transactions.split_removed_from_cents END,
-						   ${setCategoryClearedByBankSql(columnOf("transactions"), {
-									amount: "transactions.amount_cents != excluded.amount_cents",
-									merchant: `${merchantKeySql("transactions")} != ${merchantKeySql("excluded")}`,
-								})},
-						   ${clearJevAnswersOnAmountChange("transactions.amount_cents != excluded.amount_cents")},
-						   is_split = CASE WHEN transactions.is_split = 1 AND transactions.amount_cents != excluded.amount_cents THEN 0 ELSE transactions.is_split END,
-						   amount_cents = excluded.amount_cents,
-						   raw_name = excluded.raw_name,
-						   merchant_name = excluded.merchant_name,
-						   plaid_category = excluded.plaid_category,
-						   plaid_detailed_category = excluded.plaid_detailed_category,
-						   ${plaidTransferRuleSql("excluded.plaid_category", "excluded.amount_cents")},
-						   pending = excluded.pending,
-						   updated_at = datetime('now')`,
-					).bind(addedJson, itemRowId, lockId),
-				);
-			} else if (added.length > 0) {
-				for (const transaction of added) {
+				if (allChanges.length > 0) {
+					statements.push(
+						...pagePreUpdateStatements(
+							env,
+							itemRowId,
+							lockId,
+							JSON.stringify(allChanges.map(changeTuple)),
+						),
+					);
+				}
+
+				if (added.length > 0) {
+					addedUpsertIndices.push(statements.length);
+
+					const addedJson = JSON.stringify(
+						added.map((transaction) => [
+							transaction.transaction_id,
+							transaction.account_id,
+							transaction.date,
+							plaidAmountToCents(transaction.amount),
+							transaction.name,
+							merchantNameOf(transaction),
+							transaction.personal_finance_category?.primary ?? null,
+							transaction.personal_finance_category?.detailed ?? null,
+							transaction.pending ? 1 : 0,
+						]),
+					);
+
+					statements.push(
+						env.DB.prepare(
+							`WITH row(pid, acc, dt, cents, raw, merch, pcat, pdcat, pend) AS (
+							   SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'),
+							          json_extract(value, '$[3]'), json_extract(value, '$[4]'), json_extract(value, '$[5]'),
+							          json_extract(value, '$[6]'), json_extract(value, '$[7]'), json_extract(value, '$[8]')
+							   FROM json_each(?)
+							 )
+							 INSERT INTO transactions
+							   (plaid_transaction_id, account_id, date, amount_cents, raw_name, merchant_name, plaid_category, plaid_detailed_category, credit_reviewed, flag_income, excluded, excluded_source, pending)
+							 SELECT r.pid, a.id, r.dt, r.cents, r.raw, r.merch, r.pcat, r.pdcat,
+							   CASE WHEN r.cents < 0 THEN 0 ELSE 1 END,
+							   CASE WHEN r.pcat = '${PLAID_INCOME_CATEGORY}' AND r.cents < 0 THEN 1 ELSE 0 END,
+							   CASE WHEN ${isPlaidTransferSql("r.pcat")} THEN 1 ELSE 0 END,
+							   CASE WHEN ${isPlaidTransferSql("r.pcat")} THEN 'plaid' ELSE NULL END,
+							   r.pend
+							 FROM row r JOIN accounts a ON a.plaid_account_id = r.acc
+							 WHERE ${OWNS_LOCK}
+							 ON CONFLICT(plaid_transaction_id) DO UPDATE SET
+							   date = excluded.date,
+							   flag_income = ${syncedIncomeFlagSql("transactions", "excluded.plaid_category", "excluded.amount_cents")},
+							   income_source = CASE WHEN transactions.income_source = 'jev' AND transactions.amount_cents != excluded.amount_cents THEN NULL ELSE transactions.income_source END,
+							   credit_reviewed = CASE WHEN transactions.credit_reviewed_by = 'user' THEN transactions.credit_reviewed WHEN transactions.amount_cents = excluded.amount_cents THEN transactions.credit_reviewed WHEN excluded.amount_cents < 0 THEN 0 ELSE 1 END,
+							   credit_reviewed_by = CASE WHEN transactions.credit_reviewed_by = 'jev' AND transactions.amount_cents != excluded.amount_cents THEN NULL ELSE transactions.credit_reviewed_by END,
+							   split_removed_from_cents = CASE WHEN transactions.is_split = 1 AND transactions.amount_cents != excluded.amount_cents THEN transactions.amount_cents ELSE transactions.split_removed_from_cents END,
+							   ${setCategoryClearedByBankSql(columnOf("transactions"), {
+										amount:
+											"transactions.amount_cents != excluded.amount_cents",
+										merchant: `${merchantKeySql("transactions")} != ${merchantKeySql("excluded")}`,
+									})},
+							   ${clearJevAnswersOnAmountChange("transactions.amount_cents != excluded.amount_cents")},
+							   is_split = CASE WHEN transactions.is_split = 1 AND transactions.amount_cents != excluded.amount_cents THEN 0 ELSE transactions.is_split END,
+							   amount_cents = excluded.amount_cents,
+							   raw_name = excluded.raw_name,
+							   merchant_name = excluded.merchant_name,
+							   plaid_category = excluded.plaid_category,
+							   plaid_detailed_category = excluded.plaid_detailed_category,
+							   ${plaidTransferRuleSql("excluded.plaid_category", "excluded.amount_cents")},
+							   pending = excluded.pending,
+							   updated_at = datetime('now')`,
+						).bind(addedJson, itemRowId, lockId),
+					);
+				}
+
+				if (page.modified.length > 0) {
+					const modifiedJson = JSON.stringify(
+						page.modified.map((transaction) => {
+							const merch = merchantNameOf(transaction);
+
+							return [
+								transaction.transaction_id,
+								transaction.date,
+								plaidAmountToCents(transaction.amount),
+								transaction.name,
+								merch,
+								merch ?? transaction.name,
+								transaction.personal_finance_category?.primary ?? null,
+								transaction.personal_finance_category?.detailed ?? null,
+								transaction.pending ? 1 : 0,
+							];
+						}),
+					);
+
+					statements.push(
+						env.DB.prepare(
+							`WITH row(pid, dt, cents, raw, merch, newKey, pcat, pdcat, pend) AS (
+							   SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'),
+							          json_extract(value, '$[3]'), json_extract(value, '$[4]'), json_extract(value, '$[5]'),
+							          json_extract(value, '$[6]'), json_extract(value, '$[7]'), json_extract(value, '$[8]')
+							   FROM json_each(?)
+							 )
+							 ${modifiedUpdateBody}`,
+						).bind(modifiedJson, itemRowId, lockId),
+					);
+				}
+			} else {
+				for (const [index, transaction] of added.entries()) {
+					pushPendingLink(transaction, index);
+					statements.push(
+						...pagePreUpdateStatements(
+							env,
+							itemRowId,
+							lockId,
+							JSON.stringify([changeTuple(transaction)]),
+						),
+					);
 					const cents = plaidAmountToCents(transaction.amount);
 
 					const plaidCategory =
@@ -958,84 +1042,43 @@ export async function syncItem(
 						),
 					);
 				}
-			}
 
-			if (page.modified.length > 0) {
-				const modifiedUpdateBody = `UPDATE transactions SET
-				   date = row.dt,
-				   split_removed_from_cents = CASE WHEN transactions.is_split = 1 AND transactions.amount_cents != row.cents THEN transactions.amount_cents ELSE transactions.split_removed_from_cents END,
-				   ${setCategoryClearedByBankSql(columnOf("transactions"), {
-							amount: "transactions.amount_cents != row.cents",
-							merchant: `${merchantKeySql("transactions")} != row.newKey`,
-						})},
-				   ${clearJevAnswersOnAmountChange("transactions.amount_cents != row.cents")},
-				   is_split = CASE WHEN transactions.is_split = 1 AND transactions.amount_cents != row.cents THEN 0 ELSE transactions.is_split END,
-				   amount_cents = row.cents, raw_name = row.raw, merchant_name = row.merch,
-				   plaid_category = row.pcat, plaid_detailed_category = row.pdcat, pending = row.pend,
-				   ${plaidTransferRuleSql("row.pcat", "row.cents")},
-				   flag_income = ${syncedIncomeFlagSql("transactions", "row.pcat", "row.cents")},
-				   income_source = CASE WHEN transactions.income_source = 'jev' AND transactions.amount_cents != row.cents THEN NULL ELSE transactions.income_source END,
-				   credit_reviewed = CASE WHEN transactions.credit_reviewed_by = 'user' THEN transactions.credit_reviewed WHEN transactions.amount_cents = row.cents THEN transactions.credit_reviewed WHEN row.cents < 0 THEN 0 ELSE 1 END,
-				   credit_reviewed_by = CASE WHEN transactions.credit_reviewed_by = 'jev' AND transactions.amount_cents != row.cents THEN NULL ELSE transactions.credit_reviewed_by END,
-				   updated_at = datetime('now')
-				 FROM row
-				 WHERE transactions.plaid_transaction_id = row.pid AND ${OWNS_LOCK}`;
-
-				if (page.modified.every(isPlainModifiedTx)) {
-					const modifiedJson = JSON.stringify(
-						page.modified.map((transaction) => {
-							const merch = merchantNameOf(transaction);
-
-							return [
-								transaction.transaction_id,
-								transaction.date,
-								plaidAmountToCents(transaction.amount),
-								transaction.name,
-								merch,
-								merch ?? transaction.name,
-								transaction.personal_finance_category?.primary ?? null,
-								transaction.personal_finance_category?.detailed ?? null,
-								transaction.pending ? 1 : 0,
-							];
-						}),
+				for (const transaction of page.modified) {
+					if (
+						isWireText(transaction.pending_transaction_id) &&
+						transaction.pending_transaction_id.length > 0
+					)
+						pushPendingLink(transaction);
+					statements.push(
+						...pagePreUpdateStatements(
+							env,
+							itemRowId,
+							lockId,
+							JSON.stringify([changeTuple(transaction)]),
+						),
 					);
+					const merch = merchantNameOf(transaction);
 
 					statements.push(
 						env.DB.prepare(
 							`WITH row(pid, dt, cents, raw, merch, newKey, pcat, pdcat, pend) AS (
-							   SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'),
-							          json_extract(value, '$[3]'), json_extract(value, '$[4]'), json_extract(value, '$[5]'),
-							          json_extract(value, '$[6]'), json_extract(value, '$[7]'), json_extract(value, '$[8]')
-							   FROM json_each(?)
+							   SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
 							 )
 							 ${modifiedUpdateBody}`,
-						).bind(modifiedJson, itemRowId, lockId),
+						).bind(
+							transaction.transaction_id,
+							transaction.date,
+							plaidAmountToCents(transaction.amount),
+							transaction.name,
+							merch,
+							merch ?? transaction.name,
+							transaction.personal_finance_category?.primary ?? null,
+							transaction.personal_finance_category?.detailed ?? null,
+							transaction.pending ? 1 : 0,
+							itemRowId,
+							lockId,
+						),
 					);
-				} else {
-					for (const transaction of page.modified) {
-						const merch = merchantNameOf(transaction);
-
-						statements.push(
-							env.DB.prepare(
-								`WITH row(pid, dt, cents, raw, merch, newKey, pcat, pdcat, pend) AS (
-								   SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
-								 )
-								 ${modifiedUpdateBody}`,
-							).bind(
-								transaction.transaction_id,
-								transaction.date,
-								plaidAmountToCents(transaction.amount),
-								transaction.name,
-								merch,
-								merch ?? transaction.name,
-								transaction.personal_finance_category?.primary ?? null,
-								transaction.personal_finance_category?.detailed ?? null,
-								transaction.pending ? 1 : 0,
-								itemRowId,
-								lockId,
-							),
-						);
-					}
 				}
 			}
 

@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import * as Effect from "effect/Effect";
 import { plaidItems } from "../db/schema";
@@ -120,7 +120,7 @@ export async function syncAllItems(
 			// The cooldown is a bound value, so the window's text is never built into the SQL.
 			const notLocked = or(
 				isNull(plaidItems.syncLockedUntil),
-				lte(plaidItems.syncLockedUntil, sql`datetime('now')`),
+				lt(plaidItems.syncLockedUntil, sql`datetime('now')`),
 			);
 
 			const claim = await drizzle(env.DB)
