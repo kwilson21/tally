@@ -46,7 +46,7 @@ const MAX_CACHE_ENTRIES = 32;
 const MAX_AGE_SECONDS = 5 * 60;
 const MAX_FUTURE_SECONDS = 60;
 
-/** Caps failed outbound Plaid key-fetch calls per isolate over a 30s window to prevent unauthenticated amplification. */
+/** Caps failed and in-flight outbound Plaid key-fetch calls per isolate over a 30s window to prevent unauthenticated amplification. */
 const UNKNOWN_KID_WINDOW_MS = 30 * 1000;
 const UNKNOWN_KID_MAX_FAILS = 45;
 const keys = new Map<string, CachedKey>();
@@ -66,7 +66,7 @@ function pruneFailedMisses(now: number): void {
 function allowUnknownKidFetch(now: number): boolean {
 	pruneFailedMisses(now);
 
-	return recentFailedMisses.length < UNKNOWN_KID_MAX_FAILS;
+	return recentFailedMisses.length + inFlightKeys.size < UNKNOWN_KID_MAX_FAILS;
 }
 
 function recordFailedMiss(now: number): void {
@@ -135,7 +135,7 @@ async function verificationKey(
 	if (pending) return pending;
 
 	if (!allowUnknownKidFetch(Date.now())) {
-		return { result: "invalid" };
+		return { result: "unavailable" };
 	}
 
 	const lookup: Promise<KeyLookup> = (async () => {

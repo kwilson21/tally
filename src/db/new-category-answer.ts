@@ -178,60 +178,69 @@ export async function suggestedCategoryName(
 			)
 			.run();
 
-	// Enforce a per-household daily cap before calling Workers AI.
-	const dailyCap = options.dailyCap ?? MAX_DAILY_CATEGORY_NAME_CALLS;
+	// Enforce a per-household daily cap before calling Workers AI, and release the claim if any post-claim
+	// D1 call throws so a transient failure never leaves a permanent NULL row cached in maybe_names.
+	let name: string | null = null;
 
-	if (dailyCap <= 0) {
-		await releaseClaim();
+	try {
+		const dailyCap = options.dailyCap ?? MAX_DAILY_CATEGORY_NAME_CALLS;
 
-		return null;
+		if (dailyCap <= 0) {
+			await releaseClaim();
+
+			return null;
+		}
+
+		const dayKey = `maybe_name_calls_${await householdToday(db)}`;
+
+		const quota = await db
+			.prepare(
+				`INSERT INTO household_settings (key, value) VALUES (?, '1')
+				ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
+				WHERE CAST(value AS INTEGER) < ?`,
+			)
+			.bind(dayKey, dailyCap)
+			.run();
+
+		if ((quota.meta.changes ?? 0) === 0) {
+			await releaseClaim();
+
+			return null;
+		}
+
+		// The store's name and the purchase's cleaned bank text (decision 164), and the family's active categories as choices
+		// (decision 165). A person's own name, note or kind for this purchase is typed text and never leaves the app; no
+		// amount, date or account either.
+		const result = await suggestCategoryName(
+			ai,
+			[item.merchant],
+			await purchaseNamesToAvoid(db),
+			bankText,
+			// Lowest id first: when two labels collide, the first category by id is the one a reply names.
+			[...active].sort((a, b) => a.id - b.id).map((c) => c.name),
+		);
+
+		// Release the claim on transient AI failure so a later draw can retry; only an actual model answer (including
+		// "no name") is cached in maybe_names.
+		if (!result.ok) {
+			await releaseClaim();
+
+			return null;
+		}
+
+		// Re-check the categories switch after the in-flight AI call so turning it off stops storing/returning the result.
+		if (!(await readAiSwitches(db)).categories) {
+			await releaseClaim();
+
+			return null;
+		}
+
+		name = result.name;
+	} catch (error) {
+		await releaseClaim().catch(() => {});
+
+		throw error;
 	}
-
-	const dayKey = `maybe_name_calls_${await householdToday(db)}`;
-
-	const quota = await db
-		.prepare(
-			`INSERT INTO household_settings (key, value) VALUES (?, '1')
-			ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
-			WHERE CAST(value AS INTEGER) < ?`,
-		)
-		.bind(dayKey, dailyCap)
-		.run();
-
-	if ((quota.meta.changes ?? 0) === 0) {
-		await releaseClaim();
-
-		return null;
-	}
-
-	// The store's name and the purchase's cleaned bank text (decision 164), and the family's active categories as choices
-	// (decision 165). A person's own name, note or kind for this purchase is typed text and never leaves the app; no
-	// amount, date or account either.
-	const result = await suggestCategoryName(
-		ai,
-		[item.merchant],
-		await purchaseNamesToAvoid(db),
-		bankText,
-		// Lowest id first: when two labels collide, the first category by id is the one a reply names.
-		[...active].sort((a, b) => a.id - b.id).map((c) => c.name),
-	);
-
-	// Release the claim on transient AI failure so a later draw can retry; only an actual model answer (including
-	// "no name") is cached in maybe_names.
-	if (!result.ok) {
-		await releaseClaim();
-
-		return null;
-	}
-
-	// Re-check the categories switch after the in-flight AI call so turning it off stops storing/returning the result.
-	if (!(await readAiSwitches(db)).categories) {
-		await releaseClaim();
-
-		return null;
-	}
-
-	const name = result.name;
 
 	const done = await drizzle(db)
 		.update(maybeNames)
