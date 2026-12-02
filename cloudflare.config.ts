@@ -14,6 +14,7 @@ const COMPATIBILITY_DATE = "2026-09-22";
 const COMPATIBILITY_FLAGS = ["temporal"];
 
 const ENTRYPOINT = "./src/index.tsx";
+const PROD_ENTRYPOINT = "./src/entry-prod.ts";
 
 // Sorting runs as a Workflow (decision 139). Names are unique per account, so each mode has its own.
 const sortWorkflow = (name: string) =>
@@ -77,7 +78,7 @@ export default defineConfig((ctx) => {
 					name: "tally-production",
 					compatibilityDate: COMPATIBILITY_DATE,
 					compatibilityFlags: COMPATIBILITY_FLAGS,
-					entrypoint: ENTRYPOINT,
+					entrypoint: PROD_ENTRYPOINT,
 					// Cloudflare Access guards every path but /webhooks/plaid.
 					workersDev: false,
 					previewUrls: false,
