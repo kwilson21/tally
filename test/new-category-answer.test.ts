@@ -499,18 +499,27 @@ describe("suggestedCategoryName keeps one answer per transaction (decision 161)"
 		expect(await keptRows(item.transactionId)).toEqual([{ name: null }]);
 	});
 
-	it("an AI failure is kept as no name and not re-asked", async () => {
+	it("a transient AI failure releases its claim so a later draw can retry", async () => {
 		const item = await itemFor();
+		let failed = false;
 
 		const run = vi.fn(async () => {
-			throw new Error("timeout");
+			if (!failed) {
+				failed = true;
+				throw new Error("timeout");
+			}
+
+			return "Books & audio";
 		});
 
 		const ai = fakeAi(run);
 		expect(await suggestedCategoryName(db, ai, item)).toBeNull();
-		expect(await suggestedCategoryName(db, ai, item)).toBeNull();
-		expect(run).toHaveBeenCalledTimes(1);
-		expect(await keptRows(item.transactionId)).toEqual([{ name: null }]);
+		expect(await keptRows(item.transactionId)).toEqual([]);
+		expect(await suggestedCategoryName(db, ai, item)).toBe("Books & audio");
+		expect(run).toHaveBeenCalledTimes(2);
+		expect(await keptRows(item.transactionId)).toEqual([
+			{ name: "Books & audio" },
+		]);
 	});
 
 	it("ten parallel first requests make exactly one AI call and store one row", async () => {
@@ -577,10 +586,11 @@ describe("suggestedCategoryName keeps one answer per transaction (decision 161)"
 		expect(later.run).not.toHaveBeenCalled();
 	});
 
-	it("a failed AI answer stays 'no name' and is never re-asked after the claim", async () => {
+	it("a failed AI answer releases the claim while parallel callers share the single attempt", async () => {
 		const item = await itemFor();
 
 		const run = vi.fn(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 20));
 			throw new Error("timeout");
 		});
 
@@ -591,9 +601,24 @@ describe("suggestedCategoryName keeps one answer per transaction (decision 161)"
 		);
 
 		expect(answers.every((a) => a === null)).toBe(true);
-		expect(await suggestedCategoryName(db, ai, item)).toBeNull();
 		expect(run).toHaveBeenCalledTimes(1);
-		expect(await keptRows(item.transactionId)).toEqual([{ name: null }]);
+		expect(await keptRows(item.transactionId)).toEqual([]);
+	});
+
+	it("skips Workers AI when allowAi is false or the daily household cap is reached", async () => {
+		const item = await itemFor();
+		const { ai, run } = aiReturning("Books & audio");
+
+		expect(
+			await suggestedCategoryName(db, ai, item, { allowAi: false }),
+		).toBeNull();
+		expect(run).not.toHaveBeenCalled();
+
+		expect(
+			await suggestedCategoryName(db, ai, item, { dailyCap: 0 }),
+		).toBeNull();
+		expect(run).not.toHaveBeenCalled();
+		expect(await keptRows(item.transactionId)).toEqual([]);
 	});
 
 	it("a completion whose claim was replaced changes nothing: a reused row number keeps the new request's name", async () => {

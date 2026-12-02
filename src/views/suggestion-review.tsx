@@ -701,7 +701,7 @@ export function NewCategoryLoader({
 	return (
 		<div
 			id={`new-category-loader-${fieldId}`}
-			hx-get={url}
+			hx-post={url}
 			hx-trigger="load"
 			hx-swap="outerHTML"
 		/>

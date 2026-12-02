@@ -3519,6 +3519,25 @@ describe("a Maybe card's new category answers (decision 156)", () => {
 		expect(html).not.toContain('type="radio" name="category"');
 	});
 
+	async function postLazy(path: string, options?: { ai?: Ai; demo?: boolean }) {
+		if (options?.demo === false) {
+			const res = await suggestions.request(
+				BASE + path,
+				{ method: "POST", headers: { Origin: BASE } },
+				{ ...env, DEMO: "false", AI: options.ai },
+			);
+
+			return { res, html: await res.text() };
+		}
+
+		const res = await exports.default.fetch(BASE + path, {
+			method: "POST",
+			headers: { Origin: BASE },
+		});
+
+		return { res, html: await res.text() };
+	}
+
 	it("the suggested row is a lazy request for the name, and draws nothing until it has one", async () => {
 		const { address, id } = await categoryCard();
 		const { html } = await get(address);
@@ -3527,7 +3546,7 @@ describe("a Maybe card's new category answers (decision 156)", () => {
 
 		// The URL names the item only, never the store's text (a bank's text can carry a card or account number).
 		const loaderUrl =
-			html.match(/hx-get="([^"]*new-category[^"]*)"/)?.[1] ?? "";
+			html.match(/hx-post="([^"]*new-category[^"]*)"/)?.[1] ?? "";
 
 		expect(loaderUrl).not.toBe("");
 		expect(loaderUrl).not.toContain("store=");
@@ -3535,7 +3554,7 @@ describe("a Maybe card's new category answers (decision 156)", () => {
 		expect(html).not.toContain("Tally's suggestion");
 
 		// No AI binding in the tests, so no name is asked for and the row is never drawn.
-		const { res, html: fragment } = await get(
+		const { res, html: fragment } = await postLazy(
 			`/settings/suggestions/new-category?id=${id}`,
 		);
 
@@ -3545,11 +3564,15 @@ describe("a Maybe card's new category answers (decision 156)", () => {
 
 	it("the lazy answer is never cached by the browser, so a stale name isn't served (decision 161)", async () => {
 		const { id } = await categoryCard();
-		const { res } = await get(`/settings/suggestions/new-category?id=${id}`);
+
+		const { res } = await postLazy(
+			`/settings/suggestions/new-category?id=${id}`,
+		);
+
 		expect(res.headers.get("Cache-Control")).toBe("no-store");
 	});
 
-	it("the lazy name is asked once for a transaction, however often its row is drawn (decision 161)", async () => {
+	it("the public demo never invokes on-demand Workers AI for the lazy name", async () => {
 		const { id } = await categoryCard();
 		await saveAiSwitches(db, { categories: true });
 		const holder: Env & { AI?: Ai } = env;
@@ -3558,78 +3581,95 @@ describe("a Maybe card's new category answers (decision 156)", () => {
 		holder.AI = fakeAi(run);
 
 		try {
-			const first = await get(`/settings/suggestions/new-category?id=${id}`);
-			const second = await get(`/settings/suggestions/new-category?id=${id}`);
-			expect(textOf(first.html)).toContain("New category: Books & audio");
-			expect(textOf(second.html)).toContain("New category: Books & audio");
-			expect(run).toHaveBeenCalledTimes(1);
+			const { res, html } = await postLazy(
+				`/settings/suggestions/new-category?id=${id}`,
+			);
+
+			expect(res.status).toBe(200);
+			expect(html.trim()).toBe("");
+			expect(run).not.toHaveBeenCalled();
 		} finally {
 			holder.AI = before;
 		}
+	});
+
+	it("the lazy name is asked once for a transaction, however often its row is drawn (decision 161)", async () => {
+		const { id } = await categoryCard();
+		await saveAiSwitches(db, { categories: true });
+		const run = vi.fn(async () => "Books & audio");
+		const ai = fakeAi(run);
+
+		const first = await postLazy(
+			`/settings/suggestions/new-category?id=${id}`,
+			{
+				ai,
+				demo: false,
+			},
+		);
+
+		const second = await postLazy(
+			`/settings/suggestions/new-category?id=${id}`,
+			{
+				ai,
+				demo: false,
+			},
+		);
+
+		expect(textOf(first.html)).toContain("New category: Books & audio");
+		expect(textOf(second.html)).toContain("New category: Books & audio");
+		expect(run).toHaveBeenCalledTimes(1);
 	});
 
 	it("a lazy name that is an active category draws the one tap, Put it in, and is announced as one (decision 165, #965)", async () => {
 		const { id, ids } = await categoryCard();
 		await saveAiSwitches(db, { categories: true });
-		const holder: Env & { AI?: Ai } = env;
-		const before = holder.AI;
 		// Workers AI answers in another capitalisation: the family's own spelling is what the row shows.
 		const run = vi.fn(async () => "groceries");
-		holder.AI = fakeAi(run);
 
-		try {
-			const { res, html } = await get(
-				`/settings/suggestions/new-category?id=${id}`,
-			);
+		const { res, html } = await postLazy(
+			`/settings/suggestions/new-category?id=${id}`,
+			{ ai: fakeAi(run), demo: false },
+		);
 
-			expect(textOf(html)).toContain("Put it in Groceries");
-			expect(textOf(html)).not.toContain("New category");
-			expect(html).toContain(
-				`<input type="hidden" name="category" value="${await categoryId("Groceries")}"`,
-			);
-			expect(html).not.toMatch(/value="create"[^>]*>\s*Save and next/);
-			expect(html).not.toContain("Create and next");
-			// The one tap sends nothing out of band: Something else keeps its new-name field.
-			expect(html).not.toContain("hx-swap-oob");
-			expect(trigger(res).announce).toBe(
-				"Tally suggests an existing category: Groceries",
-			);
-			// Nothing is made or filed by drawing the row.
-			expect(
-				await row(
-					"SELECT category_id FROM transactions WHERE id = ?",
-					ids.category,
-				),
-			).toEqual({ category_id: null });
-		} finally {
-			holder.AI = before;
-		}
+		expect(textOf(html)).toContain("Put it in Groceries");
+		expect(textOf(html)).not.toContain("New category");
+		expect(html).toContain(
+			`<input type="hidden" name="category" value="${await categoryId("Groceries")}"`,
+		);
+		expect(html).not.toMatch(/value="create"[^>]*>\s*Save and next/);
+		expect(html).not.toContain("Create and next");
+		// The one tap sends nothing out of band: Something else keeps its new-name field.
+		expect(html).not.toContain("hx-swap-oob");
+		expect(trigger(res).announce).toBe(
+			"Tally suggests an existing category: Groceries",
+		);
+		// Nothing is made or filed by drawing the row.
+		expect(
+			await row(
+				"SELECT category_id FROM transactions WHERE id = ?",
+				ids.category,
+			),
+		).toEqual({ category_id: null });
 	});
 
 	it("a lazy name that is new keeps New category, Create and next, and says so in the announcer", async () => {
 		const { id } = await categoryCard();
 		await saveAiSwitches(db, { categories: true });
-		const holder: Env & { AI?: Ai } = env;
-		const before = holder.AI;
-		holder.AI = fakeAi(vi.fn(async () => "Books & audio"));
 
-		try {
-			const { res, html } = await get(
-				`/settings/suggestions/new-category?id=${id}`,
-			);
+		const { res, html } = await postLazy(
+			`/settings/suggestions/new-category?id=${id}`,
+			{ ai: fakeAi(vi.fn(async () => "Books & audio")), demo: false },
+		);
 
-			expect(textOf(html)).toContain("New category: Books & audio");
-			expect(html).toMatch(/>\s*Create and next\s*</);
-			// The row empties Something else's new-name field out of band, so the two never offer a new category at once.
-			expect(html).toContain(
-				`<div id="else-new-${id}" hx-swap-oob="outerHTML"></div>`,
-			);
-			expect(trigger(res).announce).toBe(
-				"Tally suggests a new category: Books & audio",
-			);
-		} finally {
-			holder.AI = before;
-		}
+		expect(textOf(html)).toContain("New category: Books & audio");
+		expect(html).toMatch(/>\s*Create and next\s*</);
+		// The row empties Something else's new-name field out of band, so the two never offer a new category at once.
+		expect(html).toContain(
+			`<div id="else-new-${id}" hx-swap-oob="outerHTML"></div>`,
+		);
+		expect(trigger(res).announce).toBe(
+			"Tally suggests a new category: Books & audio",
+		);
 	});
 
 	it("a store with a Never suggest for a new category gets no row, pending or named, and no lazy name", async () => {
@@ -3654,7 +3694,11 @@ describe("a Maybe card's new category answers (decision 156)", () => {
 			)
 			.bind(LUPITA)
 			.run();
-		const fragment = await get(`/settings/suggestions/new-category?id=${id}`);
+
+		const fragment = await postLazy(
+			`/settings/suggestions/new-category?id=${id}`,
+		);
+
 		expect(fragment.html.trim()).toBe("");
 		expect(fragment.res.headers.get("Cache-Control")).toBe("no-store");
 		const page = await get(address);
@@ -3680,10 +3724,10 @@ describe("a Maybe card's new category answers (decision 156)", () => {
 		expect(html).toContain(`id="new-category-name-${id}-error"`);
 	});
 
-	it("the name's loader carries this rollout's version, which the GET accepts and ignores", async () => {
+	it("the name's loader carries this rollout's version, which the POST accepts and ignores", async () => {
 		const { id } = await categoryCard();
 
-		const versioned = await get(
+		const versioned = await postLazy(
 			`/settings/suggestions/new-category?id=${id}&v=${NAME_URL_VERSION}`,
 		);
 
@@ -3695,7 +3739,7 @@ describe("a Maybe card's new category answers (decision 156)", () => {
 		const { ids, address, id } = await categoryCard();
 		const { html: page } = await get(address);
 		expect(page).toContain(
-			`hx-get="/settings/suggestions/new-category?id=${id}&amp;v=${NAME_URL_VERSION}"`,
+			`hx-post="/settings/suggestions/new-category?id=${id}&amp;v=${NAME_URL_VERSION}"`,
 		);
 
 		// htmx sends the page's own address as HX-Current-URL, so the row's answer keeps the skips the page had.
@@ -3788,7 +3832,7 @@ describe("a Maybe card's new category answers (decision 156)", () => {
 	);
 
 	it("an answered or unknown item id gets an empty answer, sent no-store", async () => {
-		const { res, html } = await get(
+		const { res, html } = await postLazy(
 			"/settings/suggestions/new-category?id=category-999999",
 		);
 
@@ -3835,7 +3879,7 @@ describe("a Maybe card's new category answers (decision 156)", () => {
 			.bind(LUPITA, suggestion?.id ?? null)
 			.run();
 
-		const { res, html } = await get(
+		const { res, html } = await postLazy(
 			`/settings/suggestions/new-category?id=${id}`,
 		);
 
@@ -3908,49 +3952,49 @@ describe("a suggested name that is the guess's own category is not drawn (decisi
 	it("the lazy request returns the no-name response for a name that is the guess, with no announcement", async () => {
 		const { id } = await eatingOutCard();
 		await saveAiSwitches(db, { categories: true });
-		const holder: Env & { AI?: Ai } = env;
-		const before = holder.AI;
 		const run = vi.fn(async () => "eating out");
-		holder.AI = fakeAi(run);
 
-		try {
-			const { res, html } = await get(
-				`/settings/suggestions/new-category?id=${id}`,
-			);
+		const res = await suggestions.request(
+			`${BASE}/settings/suggestions/new-category?id=${id}`,
+			{ method: "POST", headers: { Origin: BASE } },
+			{ ...env, DEMO: "false", AI: fakeAi(run) },
+		);
 
-			expect(res.status).toBe(200);
-			expect(html.trim()).toBe("");
-			expect(res.headers.get("HX-Trigger")).toBeNull();
-			expect(res.headers.get("Cache-Control")).toBe("no-store");
-		} finally {
-			holder.AI = before;
-		}
+		const html = await res.text();
+		expect(res.status).toBe(200);
+		expect(html.trim()).toBe("");
+		expect(res.headers.get("HX-Trigger")).toBeNull();
+		expect(res.headers.get("Cache-Control")).toBe("no-store");
 	});
 
 	it("the name is still asked once and kept as it was asked, and a later draw reads it with no call", async () => {
 		const { ids, id } = await eatingOutCard();
 		await saveAiSwitches(db, { categories: true });
-		const holder: Env & { AI?: Ai } = env;
-		const before = holder.AI;
 		const run = vi.fn(async () => "Eating Out");
-		holder.AI = fakeAi(run);
+		const testEnv = { ...env, DEMO: "false", AI: fakeAi(run) };
 
-		try {
-			await get(`/settings/suggestions/new-category?id=${id}`);
-			const again = await get(`/settings/suggestions/new-category?id=${id}`);
-			expect(again.html.trim()).toBe("");
-			expect(run).toHaveBeenCalledTimes(1);
+		await suggestions.request(
+			`${BASE}/settings/suggestions/new-category?id=${id}`,
+			{ method: "POST", headers: { Origin: BASE } },
+			testEnv,
+		);
 
-			const kept = await row(
-				"SELECT name, categories_key FROM maybe_names WHERE transaction_id = ?",
-				ids.category,
-			);
+		const againRes = await suggestions.request(
+			`${BASE}/settings/suggestions/new-category?id=${id}`,
+			{ method: "POST", headers: { Origin: BASE } },
+			testEnv,
+		);
 
-			expect(kept).toMatchObject({ name: "Eating Out" });
-			expect(kept?.categories_key).toMatch(/^[0-9a-f]{16}$/);
-		} finally {
-			holder.AI = before;
-		}
+		expect((await againRes.text()).trim()).toBe("");
+		expect(run).toHaveBeenCalledTimes(1);
+
+		const kept = await row(
+			"SELECT name, categories_key FROM maybe_names WHERE transaction_id = ?",
+			ids.category,
+		);
+
+		expect(kept).toMatchObject({ name: "Eating Out" });
+		expect(kept?.categories_key).toMatch(/^[0-9a-f]{16}$/);
 	});
 
 	it("the Yes button still files the purchase in the guess, with the row hidden", async () => {
@@ -4315,19 +4359,18 @@ describe("a category guess's answers each do one thing (#965)", () => {
 	it("the lazy new row carries the out-of-band empty wrapper; the screen keeps one new-category place", async () => {
 		const { id } = await categoryCard();
 		await saveAiSwitches(db, { categories: true });
-		const holder: Env & { AI?: Ai } = env;
-		const before = holder.AI;
-		holder.AI = fakeAi(vi.fn(async () => "Pet Care"));
 
-		try {
-			const { html } = await get(`/settings/suggestions/new-category?id=${id}`);
-			expect(textOf(html)).toContain("New category: Pet Care");
-			expect(html).toContain(
-				`<div id="else-new-${id}" hx-swap-oob="outerHTML"></div>`,
-			);
-		} finally {
-			holder.AI = before;
-		}
+		const res = await suggestions.request(
+			`${BASE}/settings/suggestions/new-category?id=${id}`,
+			{ method: "POST", headers: { Origin: BASE } },
+			{ ...env, DEMO: "false", AI: fakeAi(vi.fn(async () => "Pet Care")) },
+		);
+
+		const html = await res.text();
+		expect(textOf(html)).toContain("New category: Pet Care");
+		expect(html).toContain(
+			`<div id="else-new-${id}" hx-swap-oob="outerHTML"></div>`,
+		);
 	});
 
 	// #965 review: Never suggest for a new category stops Tally's proposal. It must not refuse a name a person types under
@@ -4415,19 +4458,14 @@ describe("a category guess's answers each do one thing (#965)", () => {
 		it("the lazy row gives such a store no name, so no one-tap or new row is drawn even with AI on", async () => {
 			const { id } = await neverNew();
 			await saveAiSwitches(db, { categories: true });
-			const holder: Env & { AI?: Ai } = env;
-			const before = holder.AI;
-			holder.AI = fakeAi(vi.fn(async () => "Groceries"));
 
-			try {
-				const { html } = await get(
-					`/settings/suggestions/new-category?id=${id}`,
-				);
+			const res = await suggestions.request(
+				`${BASE}/settings/suggestions/new-category?id=${id}`,
+				{ method: "POST", headers: { Origin: BASE } },
+				{ ...env, DEMO: "false", AI: fakeAi(vi.fn(async () => "Groceries")) },
+			);
 
-				expect(html.trim()).toBe("");
-			} finally {
-				holder.AI = before;
-			}
+			expect((await res.text()).trim()).toBe("");
 		});
 	});
 });

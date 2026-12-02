@@ -2,6 +2,8 @@ import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { Hono } from "hono";
 import { plaidItems } from "../db/schema";
+import { readAtEdge } from "../edge";
+import { DigitsUpTo15 } from "../edge-kinds";
 import { type PlaidEnv, PlaidError } from "../plaid/client";
 import { connectionOf, markNeedsAttention } from "../plaid/item-store";
 import { loginStillBroken } from "../plaid/login-broken";
@@ -34,16 +36,73 @@ const relinkCodes = new Set([
 
 const transientErrors = new Set<string>(TRANSIENT_ITEM_ERROR_CODES);
 
+const MAX_WEBHOOK_BODY_BYTES = 64 * 1024;
+
+const PLAID_VERIFICATION_JWT =
+	/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
+/** Reads the request body up to MAX_WEBHOOK_BODY_BYTES bytes, or returns null when it exceeds the cap. */
+async function readBoundedText(request: Request): Promise<string | null> {
+	const declared = request.headers.get("content-length");
+
+	if (declared !== null) {
+		const size = readAtEdge(DigitsUpTo15, declared);
+
+		if (size.ok && size.value > MAX_WEBHOOK_BODY_BYTES) return null;
+	}
+
+	if (!request.body) return "";
+	const reader = request.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+
+			if (done) break;
+			total += value.byteLength;
+
+			if (total > MAX_WEBHOOK_BODY_BYTES) {
+				await reader.cancel().catch(() => {});
+
+				return null;
+			}
+
+			chunks.push(value);
+		}
+	} finally {
+		reader.releaseLock();
+	}
+
+	const combined = new Uint8Array(total);
+	let offset = 0;
+
+	for (const chunk of chunks) {
+		combined.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+
+	return new TextDecoder().decode(combined);
+}
+
 export const webhooks = new Hono<App>();
 
 webhooks.post("/webhooks/plaid", async (c) => {
 	if (!enabled(c.env)) return c.notFound();
-	const rawBody = await c.req.text();
+	const verificationHeader = c.req.header("Plaid-Verification");
+
+	if (!verificationHeader || !PLAID_VERIFICATION_JWT.test(verificationHeader))
+		return c.body(null, 401);
+
+	const rawBody = await readBoundedText(c.req.raw);
+
+	if (rawBody === null) return c.body(null, 413);
 
 	const verification = await verifyPlaidWebhook(
 		c.env,
 		rawBody,
-		c.req.header("Plaid-Verification"),
+		verificationHeader,
 	);
 
 	if (verification === "unavailable") return c.body(null, 503);

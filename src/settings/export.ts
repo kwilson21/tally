@@ -83,7 +83,7 @@ export function csvField(value: CsvValue): string {
 function csvText(value: string | null): string {
 	if (value === null) return "";
 
-	return /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+	return /^[\s\t\r\n]*[=+\-@|]|^[\t\r\n]/.test(value) ? `'${value}` : value;
 }
 
 type CsvRow = {

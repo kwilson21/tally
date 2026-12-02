@@ -13,5 +13,8 @@ export function addressOf(c: Context): string {
  * another host) gives "/".
  */
 export function sitePath(path: string): string {
-	return /[\\\t\n\r]/.test(path) ? "/" : path.replace(/^\/+/, "/");
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: reject ASCII control characters that browsers strip or normalize in URLs.
+	if (!path.startsWith("/") || /[\x00-\x1f\\]/.test(path)) return "/";
+
+	return path.replace(/^\/+/, "/");
 }

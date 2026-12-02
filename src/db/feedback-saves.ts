@@ -3,10 +3,11 @@
 // raises an error when they are not, so two sends at once cannot both be the tenth.
 import * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
-import type {
-	FeedbackFacts,
-	FeedbackRequest,
-	FeedbackWrite,
+import {
+	type FeedbackFacts,
+	type FeedbackRequest,
+	type FeedbackWrite,
+	MAX_HOUSEHOLD_FEEDBACK_AN_HOUR,
 } from "../rules/feedback";
 import { Database } from "./database";
 import { ChangedSinceRead, decideAndSave } from "./guarded-save";
@@ -16,26 +17,36 @@ import { leftEmpty } from "./refused";
 const sentThisHour = (sender: string, now: string) =>
 	`(SELECT COUNT(*) FROM feedback WHERE actor = ${sender} AND created_at > datetime(${now}, '-1 hour'))`;
 
-/** What the feedback rule reads: the sender's messages in the hour before `now`. A form with no sender has none. */
+/** How many messages the whole household has stored in the hour before a time (guards against cookie rotation). */
+const householdSentThisHour = (now: string) =>
+	`(SELECT COUNT(*) FROM feedback WHERE created_at > datetime(${now}, '-1 hour'))`;
+
+/** What the feedback rule reads: the sender's and household's messages in the hour before `now`. A form with no sender has none. */
 export async function feedbackFacts(
 	db: D1Database,
 	sender: string | null,
 	now: string,
 ): Promise<FeedbackFacts> {
-	if (sender === null) return { sentThisHour: 0 };
+	if (sender === null) return { sentThisHour: 0, householdSentThisHour: 0 };
 
 	const row = await db
-		.prepare(`SELECT ${sentThisHour("?1", "?2")} AS sentThisHour`)
+		.prepare(
+			`SELECT ${sentThisHour("?1", "?2")} AS sentThisHour, ${householdSentThisHour("?2")} AS householdSentThisHour`,
+		)
 		.bind(sender, now)
 		.first<FeedbackFacts>();
 
-	return { sentThisHour: row?.sentThisHour ?? 0 };
+	return {
+		sentThisHour: row?.sentThisHour ?? 0,
+		householdSentThisHour: row?.householdSentThisHour ?? 0,
+	};
 }
 
 /**
  * The statement that stores a message. Its guard: the message is NULL unless the sender still has fewer stored this hour
- * than the rule's limit, and the column is NOT NULL, so a miss fails the statement with an error feedbackChangedSinceRead
- * knows. SQLite's RAISE works only inside a trigger, so the NOT NULL failure is how a plain statement raises.
+ * than the rule's limit and the household is under its hourly ceiling, and the column is NOT NULL, so a miss fails the
+ * statement with an error feedbackChangedSinceRead knows. SQLite's RAISE works only inside a trigger, so the NOT NULL
+ * failure is how a plain statement raises.
  *
  * The technical context's column is named only when there is context to store, so with diagnostics off the statement
  * never mentions it (verification/feedback-integration.test.ts holds that). The first six values keep the places that
@@ -50,7 +61,7 @@ export function feedbackSaveStatement(
 	return db
 		.prepare(
 			`INSERT INTO feedback (actor, type, feeling, message, page, device, created_at, app_version${withContext ? ", client_context" : ""})
-			SELECT ?1, ?2, ?3, CASE WHEN ${sentThisHour("?1", "?7")} < ?9 THEN ?4 END, ?5, ?6, datetime(?7), ?8${withContext ? ", ?10" : ""}`,
+			SELECT ?1, ?2, ?3, CASE WHEN ${sentThisHour("?1", "?7")} < ?9 AND ${householdSentThisHour("?7")} < ${MAX_HOUSEHOLD_FEEDBACK_AN_HOUR} THEN ?4 END, ?5, ?6, datetime(?7), ?8${withContext ? ", ?10" : ""}`,
 		)
 		.bind(
 			save.sender,

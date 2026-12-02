@@ -36,6 +36,9 @@ export type SendOptions = {
 /** The RFC 8188 record size: one record holds the whole message (a push is far smaller). */
 const RECORD_SIZE = 4096;
 
+/** Most plaintext bytes that fit in one aes128gcm record: 4096 minus 1-byte delimiter and 16-byte GCM tag. */
+const MAX_PLAINTEXT_BYTES = RECORD_SIZE - 17;
+
 /** The VAPID JWT's subject: a URL, so no email address goes to the push services (RFC 8292 §2.1). */
 const VAPID_SUBJECT = "https://tally.thesuperhuman.us";
 
@@ -127,6 +130,9 @@ export async function encrypt(
 	subscription: Pick<PushSubscription, "p256dh" | "auth">,
 	options: EncryptOptions = {},
 ): Promise<Uint8Array> {
+	if (plaintext.byteLength > MAX_PLAINTEXT_BYTES)
+		throw new Error("push payload exceeds single-record limit");
+
 	const receiverPoint = fromBase64Url(subscription.p256dh);
 	const auth = fromBase64Url(subscription.auth);
 
@@ -317,6 +323,7 @@ export async function sendPush(
 
 		const response = await fetchImpl(subscription.endpoint, {
 			method: "POST",
+			redirect: "manual",
 			signal: timeoutSignal(),
 			headers: {
 				TTL: "600",
@@ -331,6 +338,8 @@ export async function sendPush(
 			},
 			body,
 		});
+
+		await response.body?.cancel().catch(() => {});
 
 		return { status: response.status };
 	} catch {

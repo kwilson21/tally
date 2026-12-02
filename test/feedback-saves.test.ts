@@ -62,8 +62,14 @@ describe("what the feedback rule reads", () => {
 		await store("2026-11-12 14:59:59");
 		await store("2026-11-12 14:30:00", "another-form");
 
-		expect(await feedbackFacts(db, SENDER, NOW)).toEqual({ sentThisHour: 2 });
-		expect(await feedbackFacts(db, null, NOW)).toEqual({ sentThisHour: 0 });
+		expect(await feedbackFacts(db, SENDER, NOW)).toEqual({
+			sentThisHour: 2,
+			householdSentThisHour: 3,
+		});
+		expect(await feedbackFacts(db, null, NOW)).toEqual({
+			sentThisHour: 0,
+			householdSentThisHour: 0,
+		});
 	});
 });
 
@@ -135,6 +141,23 @@ describe("decideFeedback", () => {
 		);
 
 		expect(refused).toBe("NotReviewed");
+		expect(await stored()).toEqual([]);
+	});
+
+	it("refuses once the household-wide hourly ceiling is reached across rotating cookies", async () => {
+		for (let i = 0; i < 20; i++)
+			await store("2026-11-12 14:30:00", `sender-${i}`);
+
+		const refused = await run(
+			decideFeedback(sendFeedback, request).pipe(
+				Effect.match({
+					onFailure: (refusal) => refusal._tag,
+					onSuccess: () => "saved",
+				}),
+			),
+		);
+
+		expect(refused).toBe("TooManyThisHour");
 		expect(await stored()).toEqual([]);
 	});
 
