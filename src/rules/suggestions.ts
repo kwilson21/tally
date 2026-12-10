@@ -3,7 +3,6 @@
 // The household's date and the person are inputs (decision 195), and nothing here parses, reads a clock or touches the
 // database. Whether the review still asks a question is the queue's own check (src/db/suggestions-queue.ts), read as a
 // fact, so the page and the rule cannot disagree. The saves' guards are in src/db/suggestion-saves.ts (decision 190).
-import * as Data from "effect/Data";
 import { NOTE_MAX } from "../limits";
 import { categorySuggestionMachine } from "../machines/category-suggestion";
 import {
@@ -11,6 +10,7 @@ import {
 	merchantSuggestionState,
 } from "../machines/merchant-suggestion";
 import { next } from "../machines/next";
+import { TaggedError } from "../result";
 import { COLORS, nameKey, sameName } from "../settings/category-form";
 import { nameSource } from "../transactions/name-suggestions";
 import { tidyName } from "../transactions/tidy-name";
@@ -74,11 +74,11 @@ export type CategoryMaybeWrite = CategoryMaybeRequest & {
 
 // The refusals: one class each, with the sentence a person reads.
 
-export class AlreadyAnswered extends Data.TaggedError("AlreadyAnswered") {
+export class AlreadyAnswered extends TaggedError("AlreadyAnswered") {
 	readonly say = "That one was already answered.";
 }
 
-export class CategoryGone extends Data.TaggedError("CategoryGone") {
+export class CategoryGone extends TaggedError("CategoryGone") {
 	readonly say = "That category is gone. Choose another.";
 }
 
@@ -257,7 +257,7 @@ export type DismissWrite = {
 	expectedStatus: string;
 };
 
-export class SuggestionChanged extends Data.TaggedError("SuggestionChanged") {
+export class SuggestionChanged extends TaggedError("SuggestionChanged") {
 	readonly say =
 		"That suggestion was changed somewhere else. Here's the current list.";
 }
@@ -432,7 +432,7 @@ export type MoreWrite = MoreRequest & {
 	expectedVersion: string;
 };
 
-export class CardChanged extends Data.TaggedError("CardChanged") {
+export class CardChanged extends TaggedError("CardChanged") {
 	readonly say = "That purchase was changed somewhere else, so nothing moved.";
 }
 
@@ -619,11 +619,11 @@ export type CreateWrite = {
 	expectedVersion: string;
 };
 
-export class NothingTicked extends Data.TaggedError("NothingTicked") {
+export class NothingTicked extends TaggedError("NothingTicked") {
 	readonly say = "Tick at least one transaction, or say No to this suggestion.";
 }
 
-export class NoteTooLong extends Data.TaggedError("NoteTooLong") {
+export class NoteTooLong extends TaggedError("NoteTooLong") {
 	readonly say = `Keep each note under ${NOTE_MAX} characters.`;
 }
 

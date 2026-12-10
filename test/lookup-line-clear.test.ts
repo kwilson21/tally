@@ -1,7 +1,5 @@
-import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vitest";
 import type { Decision } from "../src/ai/decide";
-import { runWith } from "../src/db/database";
 import { merchantKeySql } from "../src/db/merchant-key";
 import {
 	dropLineStatements,
@@ -44,16 +42,16 @@ import {
 const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
 
 /** A card Yes on a row: the person accepts the line-backed guess (Eating Out). */
-const yes = (id: number) =>
-	runWith(
-		db,
-		decideCategoryMaybe(acceptCategoryGuess, {
-			transactionId: id,
-			categoryId: EATING,
-			today: TODAY,
-			who: WHO,
-		}).pipe(Effect.orDie),
-	);
+const yes = async (id: number) => {
+	const outcome = await decideCategoryMaybe(db, acceptCategoryGuess, {
+		transactionId: id,
+		categoryId: EATING,
+		today: TODAY,
+		who: WHO,
+	});
+	if (!outcome.ok) throw outcome.error;
+	return outcome.value;
+};
 
 describe("a filing leaves the rows it should not touch", () => {
 	useLineFixture();

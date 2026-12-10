@@ -1,6 +1,5 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import * as Effect from "effect/Effect";
 import { Hono } from "hono";
 import { actor } from "../actor";
 import { householdToday } from "../dates";
@@ -14,7 +13,7 @@ import { plaidItems } from "../db/schema";
 import { readAtEdge } from "../edge";
 import { RowId } from "../edge-kinds";
 import { hxTrigger } from "../htmx";
-import { askBank, PlaidBank, plaidBankFor } from "../plaid/bank-request";
+import { askBank, plaidBankFor } from "../plaid/bank-request";
 import {
 	createLinkToken,
 	exchangePublicToken,
@@ -191,11 +190,7 @@ plaid.post("/plaid/items/:id/repaired", async (c) => {
 
 		if (from === null) return c.notFound();
 
-		const landed = await Effect.runPromise(
-			askBank(from, "FIX").pipe(
-				Effect.provideService(PlaidBank, plaidBankFor(c.env, item)),
-			),
-		);
+		const landed = await askBank(plaidBankFor(c.env, item), from, "FIX");
 
 		if (landed.outcome === "waiting") return c.notFound();
 

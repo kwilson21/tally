@@ -14,7 +14,7 @@
 
 import { and, count, eq, isNotNull, isNull } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import * as Schema from "effect/Schema";
+import { z } from "zod";
 import {
 	anyQuestionAnswered,
 	type FirstTally,
@@ -185,21 +185,21 @@ type StoredTry = {
 };
 
 /** The stored held map: an object with an entry per address hash. */
-const HeldMap = Schema.Record(Schema.String, Schema.Unknown);
+const HeldMap = z.record(z.string(), z.unknown());
 
 /** One kept try: its time, and a stored email or a read line. Its other fields are checked where they are read. */
-const KeptEntry = Schema.Struct({
-	at: Schema.String,
-	mail: Schema.optional(Schema.Unknown),
-	line: Schema.optional(Schema.Unknown),
-	tried: Schema.optional(Schema.Unknown),
+const KeptEntry = z.looseObject({
+	at: z.string(),
+	mail: z.unknown().optional(),
+	line: z.unknown().optional(),
+	tried: z.unknown().optional(),
 });
 
 /** A stored email's words, each a string. */
-const KeptMail = Schema.Struct({
-	subject: Schema.String,
-	html: Schema.String,
-	text: Schema.String,
+const KeptMail = z.looseObject({
+	subject: z.string(),
+	html: z.string(),
+	text: z.string(),
 });
 
 /** True for a value stored as text. */
@@ -314,12 +314,13 @@ export function keptTryFrom(held: string | null, hash: string): KeptTry | null {
 	if (!held) return null;
 
 	const parsed: unknown = JSON.parse(held);
+	const map = HeldMap.safeParse(parsed);
+	const entry: unknown = map.success ? map.data[hash] : undefined;
+	const keptEntry = KeptEntry.safeParse(entry);
 
-	const entry: unknown = Schema.is(HeldMap)(parsed) ? parsed[hash] : undefined;
+	if (!keptEntry.success) return null;
 
-	if (!Schema.is(KeptEntry)(entry)) return null;
-
-	const { mail, line, at, tried } = entry;
+	const { mail, line, at, tried } = keptEntry.data;
 
 	// Only a claim's own entry is marked fresh: the email was stored and no run has sent it.
 	const fresh = tried === false;
@@ -327,10 +328,16 @@ export function keptTryFrom(held: string | null, hash: string): KeptTry | null {
 	if (mail === undefined && isText(line))
 		return { mail: renderReadyEmail(line), at, ...(fresh && { tried: false }) };
 
-	if (!Schema.is(KeptMail)(mail)) return null;
+	const keptMail = KeptMail.safeParse(mail);
+
+	if (!keptMail.success) return null;
 
 	return {
-		mail: { subject: mail.subject, html: mail.html, text: mail.text },
+		mail: {
+			subject: keptMail.data.subject,
+			html: keptMail.data.html,
+			text: keptMail.data.text,
+		},
 		at,
 		...(fresh && { tried: false }),
 	};

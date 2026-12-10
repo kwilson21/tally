@@ -1,6 +1,4 @@
-import * as Effect from "effect/Effect";
 import { householdToday } from "../src/dates";
-import { runWith } from "../src/db/database";
 import { fileGroup } from "../src/rules/organize";
 import { decideFileGroup } from "../src/transactions/organize";
 
@@ -20,21 +18,17 @@ export async function fileOrganizeGroup(
 ): Promise<number[]> {
 	const today = await householdToday(db);
 
-	return runWith(
+	const result = await decideFileGroup(
 		db,
-		decideFileGroup(
-			fileGroup,
-			{
-				merchantKeys: [...new Set(merchantKeys)],
-				groupName,
-				target: { categoryId },
-				displayName: displayName ?? "",
-				who,
-			},
-			today,
-		).pipe(
-			Effect.map((saved) => saved.filed),
-			Effect.catch(() => Effect.succeed<number[]>([])),
-		),
+		fileGroup,
+		{
+			merchantKeys: [...new Set(merchantKeys)],
+			groupName,
+			target: { categoryId },
+			displayName: displayName ?? "",
+			who,
+		},
+		today,
 	);
+	return result.ok ? result.value.filed : [];
 }

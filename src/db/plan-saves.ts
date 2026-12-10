@@ -1,8 +1,6 @@
 // How the plans rules (src/rules/plans.ts) read their facts and save what they decide (decisions 190 and 206). The
 // rule decides in TypeScript; the database only checks that what the rule read has not changed since, and raises an
 // error when it has, so a plan is never saved, moved or paid on rows that changed a moment earlier.
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import {
 	type AddPlanWrite,
 	type DeletePlanRequest,
@@ -18,15 +16,17 @@ import {
 	type MovePlanRequest,
 	type MovePlanWrite,
 	type PlanFacts,
+	PlanGone,
+	PlanUndoExpired,
 	type RestorePlanFacts,
 	type RestorePlanRequest,
 	type RestorePlanWrite,
 	restorePlan,
 	type UnlinkPaymentWrite,
 } from "../rules/plans";
+import type { Decided } from "../rules/terms";
 import { UNDO_MS } from "../undo";
 import { paysBillGroupSql, paysPlanGroupSql } from "./counted-month";
-import { Database, runWith } from "./database";
 import { decideAndSave, guardedSave } from "./guarded-save";
 import { canPayPlanSql } from "./planned-expenses";
 import { leftEmpty } from "./refused";
@@ -286,172 +286,190 @@ export const unlinkPaymentStatements = (
  * was asked is already true).
  */
 export const decidePlan = <Request, F, W, E>(
+	db: D1Database,
 	planRule: {
-		decide: (request: Request, facts: F) => Effect.Effect<Option.Option<W>, E>;
+		decide: (
+			request: Request,
+			facts: F,
+		) => Decided<W, E> | Promise<Decided<W, E>>;
 	},
 	request: Request,
 	facts: (db: D1Database) => Promise<F>,
 	statements: (db: D1Database, save: W) => D1PreparedStatement[],
 ) =>
-	Effect.gen(function* () {
-		const db = yield* Database;
-
-		return yield* decideAndSave({
-			facts: Effect.promise(() => facts(db)),
-			decide: (read) => planRule.decide(request, read),
-			save: (write) =>
-				guardedSave(
-					() => db.batch(statements(db, write)),
-					planChangedSinceRead,
-				),
-			gaveUp: "A planned expense kept changing while it was being saved.",
-		});
+	decideAndSave({
+		facts: () => facts(db),
+		decide: (read) => planRule.decide(request, read),
+		save: (write) =>
+			guardedSave(() => db.batch(statements(db, write)), planChangedSinceRead),
+		gaveUp: "A planned expense kept changing while it was being saved.",
 	});
 
 // Each rule with its own read and save.
 
 export const decideEditPlan = <E>(
+	db: D1Database,
 	rule: {
 		decide: (
 			request: EditPlanRequest,
 			facts: EditPlanFacts,
-		) => Effect.Effect<Option.Option<EditPlanWrite>, E>;
+		) => Decided<EditPlanWrite, E> | Promise<Decided<EditPlanWrite, E>>;
 	},
 	request: EditPlanRequest,
 ) =>
 	decidePlan(
+		db,
 		rule,
 		request,
-		(db) => editPlanFacts(db, request.id, request.fields.month),
+		(d) => editPlanFacts(d, request.id, request.fields.month),
 		editPlanStatements,
 	);
 
 export const decideMovePlan = <E>(
+	db: D1Database,
 	rule: {
 		decide: (
 			request: MovePlanRequest,
 			facts: PlanFacts,
-		) => Effect.Effect<Option.Option<MovePlanWrite>, E>;
+		) => Decided<MovePlanWrite, E> | Promise<Decided<MovePlanWrite, E>>;
 	},
 	request: MovePlanRequest,
 ) =>
 	decidePlan(
+		db,
 		rule,
 		request,
-		(db) => planFacts(db, request.id),
+		(d) => planFacts(d, request.id),
 		movePlanStatements,
 	);
 
 export const decideDeletePlan = <E>(
+	db: D1Database,
 	rule: {
 		decide: (
 			request: DeletePlanRequest,
 			facts: PlanFacts,
-		) => Effect.Effect<Option.Option<DeletePlanWrite>, E>;
+		) => Decided<DeletePlanWrite, E> | Promise<Decided<DeletePlanWrite, E>>;
 	},
 	request: DeletePlanRequest,
 ) =>
 	decidePlan(
+		db,
 		rule,
 		request,
-		(db) => planFacts(db, request.id),
+		(d) => planFacts(d, request.id),
 		deletePlanStatements,
 	);
 
 export const decideRestorePlan = <E>(
+	db: D1Database,
 	rule: {
 		decide: (
 			request: RestorePlanRequest,
 			facts: RestorePlanFacts,
-		) => Effect.Effect<Option.Option<RestorePlanWrite>, E>;
+		) => Decided<RestorePlanWrite, E> | Promise<Decided<RestorePlanWrite, E>>;
 	},
 	request: RestorePlanRequest,
 ) =>
 	decidePlan(
+		db,
 		rule,
 		request,
-		(db) => restorePlanFacts(db, request.token),
+		(d) => restorePlanFacts(d, request.token),
 		restorePlanStatements,
 	);
 
 export const decideLinkPayment = <E>(
+	db: D1Database,
 	rule: {
 		decide: (
 			request: LinkPaymentRequest,
 			facts: LinkPaymentFacts,
-		) => Effect.Effect<Option.Option<LinkPaymentWrite>, E>;
+		) => Decided<LinkPaymentWrite, E> | Promise<Decided<LinkPaymentWrite, E>>;
 	},
 	request: LinkPaymentRequest,
 ) =>
 	decidePlan(
+		db,
 		rule,
 		request,
-		(db) => linkPaymentFacts(db, request.id, request.transactionId),
+		(d) => linkPaymentFacts(d, request.id, request.transactionId),
 		linkPaymentStatements,
 	);
 
 export const decideUnlinkPayment = <E>(
+	db: D1Database,
 	rule: {
 		decide: (
 			request: { id: number },
 			facts: PlanFacts,
-		) => Effect.Effect<Option.Option<UnlinkPaymentWrite>, E>;
+		) =>
+			| Decided<UnlinkPaymentWrite, E>
+			| Promise<Decided<UnlinkPaymentWrite, E>>;
 	},
 	request: { id: number },
 ) =>
 	decidePlan(
+		db,
 		rule,
 		request,
-		(db) => planFacts(db, request.id),
+		(d) => planFacts(d, request.id),
 		unlinkPaymentStatements,
 	);
 
 // The same three saves in the words their older callers read.
 
 /** Deletes a plan and holds it for Undo, as the rule decides it: the Undo's token, or null when there is no such plan. */
-export const holdPlanDelete = (
+export const holdPlanDelete = async (
 	db: D1Database,
 	planId: number,
 	now: number = Date.now(),
 ): Promise<string | null> => {
 	const token = crypto.randomUUID();
+	const result = await decideDeletePlan(db, deletePlan, {
+		id: planId,
+		token,
+		now,
+	});
 
-	return runWith(
-		db,
-		decideDeletePlan(deletePlan, { id: planId, token, now }).pipe(
-			Effect.as<string | null>(token),
-			Effect.catchTag("PlanGone", () => Effect.succeed(null)),
-		),
-	);
+	if (result.ok) return token;
+
+	if (result.error instanceof PlanGone) return null;
+
+	throw result.error;
 };
 
 /** Undo, as the rule decides it: the restored plan's name and whether it lost its payment, or null when the rule refuses. */
-export const restorePlanDelete = (
+export const restorePlanDelete = async (
 	db: D1Database,
 	token: string,
 	now: number = Date.now(),
-): Promise<{ name: string; unlinked: boolean } | null> =>
-	runWith(
-		db,
-		decideRestorePlan(restorePlan, { token, now }).pipe(
-			Effect.map(({ decided }) => {
-				const write = Option.getOrThrow(decided);
+): Promise<{ name: string; unlinked: boolean } | null> => {
+	const result = await decideRestorePlan(db, restorePlan, { token, now });
 
-				return { name: write.name, unlinked: write.unlinked };
-			}),
-			Effect.catchTag("PlanUndoExpired", () => Effect.succeed(null)),
-		),
-	);
+	if (!result.ok) {
+		if (result.error instanceof PlanUndoExpired) return null;
+		throw result.error;
+	}
+
+	if (result.value.decided.kind !== "write")
+		throw new Error("Restore rule had nothing to do.");
+
+	const write = result.value.decided.save;
+
+	return { name: write.name, unlinked: write.unlinked };
+};
 
 /** Links a payment to a plan, as the rule decides it: whether the link was made. */
-export const linkPlanPayment = (
+export const linkPlanPayment = async (
 	db: D1Database,
 	planId: number,
 	transactionId: number,
-): Promise<boolean> =>
-	runWith(
-		db,
-		decideLinkPayment(linkPayment, { id: planId, transactionId }).pipe(
-			Effect.match({ onSuccess: () => true, onFailure: () => false }),
-		),
-	);
+): Promise<boolean> => {
+	const result = await decideLinkPayment(db, linkPayment, {
+		id: planId,
+		transactionId,
+	});
+
+	return result.ok;
+};

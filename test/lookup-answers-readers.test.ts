@@ -1,8 +1,6 @@
 import { env, exports } from "cloudflare:workers";
-import * as Effect from "effect/Effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AI_SWITCHES_ALL_ON, saveAiSwitches } from "../src/db/ai-switches";
-import { runWith } from "../src/db/database";
 import { decideCategoryMaybe, maybeFacts } from "../src/db/suggestion-saves";
 import { suggestionQueue } from "../src/db/suggestions-queue";
 import {
@@ -413,15 +411,13 @@ describe("BUG_FILE_LINE_BACKED: a kept guess at 95% is still a question", () => 
 			maybeCategoryName: "Eating Out",
 		});
 
-		await runWith(
-			db,
-			decideCategoryMaybe(acceptCategoryGuess, {
-				transactionId: id,
-				categoryId: eating,
-				today: TODAY,
-				who: WHO,
-			}).pipe(Effect.orDie),
-		);
+		const accepted = await decideCategoryMaybe(db, acceptCategoryGuess, {
+			transactionId: id,
+			categoryId: eating,
+			today: TODAY,
+			who: WHO,
+		});
+		if (!accepted.ok) throw accepted.error;
 
 		expect(
 			await db

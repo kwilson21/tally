@@ -5,8 +5,7 @@
 
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import * as Result from "effect/Result";
-import * as Schema from "effect/Schema";
+import { z } from "zod";
 import type { PayDeposit } from "../first-tally/pay";
 import type { Json } from "../json";
 import { householdSettings } from "./schema";
@@ -150,54 +149,51 @@ export async function readFirstTally(
 	return row ? parseFirstTally(row.value) : null;
 }
 
-// The record is read with Effect Schema (decision 206, #1181). Each Schema below says what one part must be; a part of the wrong
-// shape is left out and the rest is kept (see parseFirstTally), so no Schema here is run over the whole record.
+// The record is read with Zod (decision 206, #1181). Each schema below says what one part must be; a part of the wrong
+// shape is left out and the rest is kept (see parseFirstTally), so no schema here is run over the whole record.
 
 /** Whole cents, as the record keeps them (an integer of any size, as Number.isInteger says). */
-const Cents = Schema.Number.check(Schema.makeFilter(Number.isInteger));
+const Cents = z.number().refine(Number.isInteger);
 
-const BudgetAnswerSchema = Schema.Union([
-	Schema.Struct({ kind: Schema.Literal("skipped"), cents: Schema.Null }),
-	Schema.Struct({
-		kind: Schema.Literals(["suggested", "another"]),
+const BudgetAnswerSchema = z.union([
+	z.looseObject({ kind: z.literal("skipped"), cents: z.null() }),
+	z.looseObject({
+		kind: z.enum(["suggested", "another"]),
 		cents: Cents,
 	}),
 ]);
 
-const PayDepositSchema = Schema.Struct({
-	date: Schema.String,
+const PayDepositSchema = z.looseObject({
+	date: z.string(),
 	cents: Cents,
 });
 
-/** What an object of stored entries is read from: any object that is not a list. */
-const StoredObject = Schema.Record(Schema.String, Schema.Unknown);
+const DayOrNull = z.string().nullable();
 
-const DayOrNull = Schema.NullOr(Schema.String);
+const BillsSchema = z.looseObject({ kept: Cents, cents: Cents });
 
-const BillsSchema = Schema.Struct({ kept: Cents, cents: Cents });
+const ReAskSchema = z.looseObject({ bank: z.string() });
 
-const ReAskSchema = Schema.Struct({ bank: Schema.String });
-
-const ReadyFailedSchema = Schema.Struct({
+const ReadyFailedSchema = z.looseObject({
 	count: Cents,
-	nextTryAt: Schema.String,
+	nextTryAt: z.string(),
 });
 
-const SavingsSchema = Schema.Union([Schema.Literal("skipped"), Cents]);
+const SavingsSchema = z.union([z.literal("skipped"), Cents]);
 
-/** A part read as the Schema's type, or undefined when it is not shaped like it. */
-function partOf<S extends Schema.ConstraintDecoder<unknown>>(
+/** A part read as the schema's type, or undefined when it is not shaped like it. */
+function partOf<S extends z.ZodType>(
 	schema: S,
 	value: Json | undefined,
-): S["Type"] | undefined {
-	const read = Schema.decodeUnknownResult(schema)(value);
+): z.infer<S> | undefined {
+	const read = schema.safeParse(value);
 
-	return Result.isSuccess(read) ? read.success : undefined;
+	return read.success ? read.data : undefined;
 }
 
 /** True for an object of stored entries: not null, not a number or text, and not a list. */
 const isObject = (value: Json | undefined): value is { [key: string]: Json } =>
-	Schema.is(StoredObject)(value) && !Array.isArray(value);
+	typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Keeps the entries of an object that `read` accepts, each as `read` returns it; the rest are left out. */
 function pickEntries<T>(
@@ -226,7 +222,9 @@ function pickEntries<T>(
 
 /** A list of stored texts with whatever is not text left out, or undefined when the part is not a list. */
 const textList = (value: Json | undefined): string[] | undefined =>
-	Array.isArray(value) ? value.filter(Schema.is(Schema.String)) : undefined;
+	Array.isArray(value)
+		? value.filter((item): item is string => typeof item === "string")
+		: undefined;
 
 /** The deposits one answer covered: the entries that are deposits, or undefined when the part is not an object. */
 function payDeposits(value: Json | undefined): PayDeposits | undefined {
@@ -307,12 +305,12 @@ export function parseFirstTally(value: string): FirstTally {
 
 	if (isObject(parsed.readyPushedAt))
 		record.readyPushedAt = pickEntries(parsed.readyPushedAt, (at) =>
-			partOf(Schema.String, at),
+			partOf(z.string(), at),
 		);
 
 	if (isObject(parsed.readyClaimedAt))
 		record.readyClaimedAt = pickEntries(parsed.readyClaimedAt, (at) =>
-			partOf(Schema.String, at),
+			partOf(z.string(), at),
 		);
 
 	if (isObject(parsed.heldReadyEmail))

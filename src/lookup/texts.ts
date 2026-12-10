@@ -3,7 +3,7 @@
 // batch, so a later step can join a transaction to its lookup text and its private mark in SQL (merchant_lookup_texts,
 // migration 0074).
 
-import * as Schema from "effect/Schema";
+import { z } from "zod";
 import { merchantKeySql } from "../db/merchant-key";
 import { parseStoredWith } from "../db/stored-shape";
 import { askedSql } from "../db/suggestions-queue";
@@ -53,8 +53,8 @@ export type LookupTextsRow = {
  * The two lists json_group_array builds: the distinct bank texts (raw_name is NOT NULL) and the distinct Plaid categories
  * (plaid_category is nullable, and a row Plaid did not categorize is null).
  */
-const RawTexts = Schema.mutable(Schema.Array(Schema.String));
-const Categories = Schema.mutable(Schema.Array(Schema.NullOr(Schema.String)));
+const RawTexts = z.array(z.string());
+const Categories = z.array(z.string().nullable());
 
 /**
  * The facts one read row gives: its two lists parsed as they are stored, its flags as booleans. Text that is not JSON throws

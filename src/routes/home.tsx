@@ -1,7 +1,5 @@
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import { type Context, Hono } from "hono";
 import type { Child } from "hono/jsx";
 import { actor } from "../actor";
@@ -36,7 +34,6 @@ import {
 	threeMonthAverageSpentCents,
 } from "../db/budgets";
 import { COUNTED_JOINS, countedMonthSql } from "../db/counted-month";
-import { runWith } from "../db/database";
 import { homeForecastDays } from "../db/home-forecast";
 import { firstCountedMonth, monthResults } from "../db/month";
 import { householdMembers } from "../db/schema";
@@ -973,9 +970,11 @@ home.post("/savings-goal", async (c) => {
 	}
 
 	// The rule has no refusal, and a goal already at that amount is saved as far as the family can tell.
-	await runWith(
+	await decideSavingsGoal(
 		c.env.DB,
-		decideSavingsGoal(saveSavingsGoal, { cents: parsed.cents, month }, month),
+		saveSavingsGoal,
+		{ cents: parsed.cents, month },
+		month,
 	);
 
 	if (!c.req.header("HX-Request")) return c.redirect("/", 303);
@@ -1046,19 +1045,14 @@ home.post("/budget/:id{[0-9]+}", async (c) => {
 
 	// A category archived while its sheet was open is gone, as it is for a sheet opened afterwards. A budget already at
 	// that amount is saved as far as the family can tell, so it answers as a save does.
-	const saved = await runWith(
+	const budgetResult = await decideBudget(
 		c.env.DB,
-		decideBudget(
-			saveBudget,
-			{ categoryId: category.id, cents: parsed.cents, month },
-			budgetFactsFrom(c.env.DB, category, month),
-		).pipe(
-			Effect.as(true),
-			Effect.catchTag("CategoryNotOnBudget", () => Effect.succeed(false)),
-		),
+		saveBudget,
+		{ categoryId: category.id, cents: parsed.cents, month },
+		budgetFactsFrom(c.env.DB, category, month),
 	);
 
-	if (!saved) return c.notFound();
+	if (!budgetResult.ok) return c.notFound();
 
 	if (!c.req.header("HX-Request")) return c.redirect("/", 303);
 	c.header(
@@ -1092,24 +1086,19 @@ home.post("/budget/:id{[0-9]+}/nudge/:direction{up|down}", async (c) => {
 	// Two taps at once (two phones) both count: the one that saves second finds the budget changed, and decides again.
 	// Only a budgeted category has buttons; one without a budget gets it from its sheet. The answer is the new amount,
 	// null when the budget was already as far as it goes that way, or undefined when the rule refused.
-	const cents = await runWith(
+	const nudgeResult = await decideBudget(
 		c.env.DB,
-		decideBudget(
-			nudgeBudget,
-			{ categoryId: category.id, direction, month },
-			budgetFactsFrom(c.env.DB, category, month),
-		).pipe(
-			Effect.map(({ decided }) =>
-				Option.isSome(decided) ? decided.value.cents : null,
-			),
-			Effect.catchTags({
-				CategoryNotOnBudget: () => Effect.succeed(undefined),
-				NoBudgetToAdjust: () => Effect.succeed(undefined),
-			}),
-		),
+		nudgeBudget,
+		{ categoryId: category.id, direction, month },
+		budgetFactsFrom(c.env.DB, category, month),
 	);
 
-	if (cents === undefined) return c.notFound();
+	if (!nudgeResult.ok) return c.notFound();
+
+	const cents =
+		nudgeResult.value.decided.kind === "write"
+			? nudgeResult.value.decided.save.cents
+			: null;
 
 	if (!c.req.header("HX-Request")) return c.redirect("/?adjust=1", 303);
 

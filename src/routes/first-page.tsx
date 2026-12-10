@@ -1,6 +1,5 @@
-import * as Predicate from "effect/Predicate";
-import * as Schema from "effect/Schema";
 import { type Context, Hono } from "hono";
+import { z } from "zod";
 import { actor } from "../actor";
 import { parseBudgetAmount } from "../budgets/amount";
 import { householdToday } from "../dates";
@@ -74,9 +73,9 @@ type App = { Bindings: Env; Variables: { actor: string } };
 
 // The answer words a question's form posts, read at the edge (decision 206). A word not on the list is refused by the route
 // with its own sentence, as before; the rule takes only a word on the list.
-const YesOrNo = Schema.Literals(["yes", "no"]);
-const BudgetAnswerWord = Schema.Literals(["all", "yes", "another", "skip"]);
-const SavingsAnswerWord = Schema.Literals(["save", "skip"]);
+const YesOrNo = z.enum(["yes", "no"]);
+const BudgetAnswerWord = z.enum(["all", "yes", "another", "skip"]);
+const SavingsAnswerWord = z.enum(["save", "skip"]);
 
 export const firstPage = new Hono<App>();
 
@@ -84,8 +83,7 @@ export const firstPage = new Hono<App>();
 const isNotOpen = <W, E extends { _tag: string }>(
 	answer: Decided<W, E>,
 ): answer is { kind: "refuse"; refusal: E & QuestionsNotOpen } =>
-	answer.kind === "refuse" &&
-	Predicate.isTagged(answer.refusal, "QuestionsNotOpen");
+	answer.kind === "refuse" && answer.refusal._tag === "QuestionsNotOpen";
 
 /** Not open yet: an HTMX request is sent Home by HX-Redirect (a redirect would swap Home into the page). */
 function notOpen(c: Context<App>) {
@@ -561,7 +559,7 @@ firstPage.post("/setup/budgets", async (c) => {
 		const { refusal } = asked;
 
 		// A refused amount draws the question again with the edge's own error on its field.
-		if (Predicate.isTagged(refusal, "AmountRefused"))
+		if (refusal._tag === "AmountRefused")
 			return budgetRefused(
 				c,
 				before,
@@ -575,7 +573,7 @@ firstPage.post("/setup/budgets", async (c) => {
 		return answered(
 			c,
 			before,
-			Predicate.isTagged(refusal, "BudgetSuggestionChanged") && name
+			refusal._tag === "BudgetSuggestionChanged" && name
 				? budgetChangedWords(name)
 				: refusal.say,
 			"info",
@@ -669,7 +667,7 @@ firstPage.post("/setup/savings", async (c) => {
 
 	if (asked.kind === "refuse") {
 		// A refused Save it draws the question again with its error.
-		if (Predicate.isTagged(asked.refusal, "AmountRefused"))
+		if (asked.refusal._tag === "AmountRefused")
 			return savingsRefused(c, db, today, blankOrBad ?? "", typed);
 
 		// A form drawn in another household month writes nothing, as the budgets question's does.

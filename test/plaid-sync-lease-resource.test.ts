@@ -1,8 +1,6 @@
 import { env } from "cloudflare:workers";
-import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import { describe, expect, it, vi } from "vitest";
-import { leaseScoped, withSyncLease } from "../src/plaid/sync-lease";
+import { withSyncLease } from "../src/plaid/sync-lease";
 import { type LeaseCall, leaseSpy } from "./helpers/lease-spy";
 import { present } from "./helpers/present";
 
@@ -185,10 +183,13 @@ describe("withSyncLease: the bank's lease around a run (#1164)", () => {
 			return SUCCESS;
 		};
 
-		const fiber = Effect.runFork(leaseScoped(spy.db, id, "lock-1", body));
+		const controller = new AbortController();
+
+		const run = withSyncLease(spy.db, id, "lock-1", body, controller.signal);
 
 		await bodyStarted;
-		await Effect.runPromise(Fiber.interrupt(fiber));
+		controller.abort();
+		await expect(run).rejects.toThrow();
 
 		expect(releases(spy.calls).map((call) => call.binds)).toEqual([
 			[id, "lock-1"],
@@ -213,17 +214,17 @@ describe("withSyncLease: the bank's lease around a run (#1164)", () => {
 
 		const spy = leaseSpy(env.DB, { onTakeRun: reached, takeGate });
 		const body = vi.fn(async () => SUCCESS);
+		const controller = new AbortController();
 
-		const fiber = Effect.runFork(leaseScoped(spy.db, id, "lock-1", body));
+		const run = withSyncLease(spy.db, id, "lock-1", body, controller.signal);
 
-		// The take statement is running and has not landed: the fiber is interrupted in the middle of taking the lease.
+		// The take statement is running and has not landed: the run is aborted in the middle of taking the lease.
 		await takeReached;
-		const interrupted = Effect.runPromise(Fiber.interrupt(fiber));
+		controller.abort();
 
 		// The take now lands, and takes the lease (its row is free).
 		open();
-		await interrupted;
-		await new Promise((resolve) => setTimeout(resolve, 50));
+		await expect(run).rejects.toThrow();
 
 		expect(takes(spy.calls).map((call) => call.binds)).toEqual([
 			["lock-1", id],

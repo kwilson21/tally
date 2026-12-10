@@ -1,5 +1,4 @@
-import * as Effect from "effect/Effect";
-import type * as Option from "effect/Option";
+import type { Result } from "../result";
 import {
 	type AddCategoryWrite,
 	type ArchiveCategoryWrite,
@@ -10,10 +9,12 @@ import {
 	type RestoreCategoryWrite,
 	type StoredCategory,
 } from "../rules/categories";
-import type { Refusal } from "../rules/terms";
-import { Database } from "./database";
-import { isUniqueViolation } from "./errors";
-import { ChangedSinceRead, decideAndSave } from "./guarded-save";
+import type { Decided, Refusal } from "../rules/terms";
+import {
+	type ChangedSinceRead,
+	decideAndSave,
+	guardedSave,
+} from "./guarded-save";
 import { leftEmpty } from "./refused";
 
 /**
@@ -29,28 +30,22 @@ export const LIST =
 	"SELECT id, name, archived, sort_order AS sortOrder FROM categories ORDER BY archived, sort_order, name, id";
 
 /** What the category rules read: every category, active ones first in the order the list shows, and the list's version. */
-export const categoryFacts = Effect.gen(function* () {
-	const db = yield* Database;
-
+export async function categoryFacts(db: D1Database): Promise<CategoryFacts> {
 	// SAFETY: the batch below lists exactly two statements, so its results are the two D1Results typed here. A batch
 	// is one transaction, so the version is of the very list read beside it.
-	const [list, version] = (yield* Effect.promise(() =>
-		db.batch([
-			db.prepare(LIST),
-			db.prepare(`SELECT ${LIST_VERSION} AS version`),
-		]),
-	)) as [
+	const [list, version] = (await db.batch([
+		db.prepare(LIST),
+		db.prepare(`SELECT ${LIST_VERSION} AS version`),
+	])) as [
 		D1Result<Omit<StoredCategory, "archived"> & { archived: number }>,
 		D1Result<{ version: string }>,
 	];
 
-	const facts: CategoryFacts = {
+	return {
 		categories: list.results.map((c) => ({ ...c, archived: c.archived === 1 })),
 		version: version.results[0]?.version ?? "",
 	};
-
-	return facts;
-});
+}
 
 /**
  * The guard, first in every save's batch: it adds nothing while the list is still the one the rule read, and tries to
@@ -140,38 +135,26 @@ const guardRaised = leftEmpty("categories", "name");
 
 /** Runs a save's batch, and says what its failure was. `whenNameTaken` makes the refusal for a save that sets a name. */
 const runBatch = <E = never>(
+	db: D1Database,
 	statements: D1PreparedStatement[],
 	whenNameTaken?: () => E,
-) =>
-	Effect.gen(function* () {
-		const db = yield* Database;
+): Promise<Result<D1Result[], ChangedSinceRead | E>> =>
+	guardedSave(() => db.batch(statements), guardRaised, whenNameTaken);
 
-		return yield* Effect.tryPromise({
-			try: () => db.batch(statements),
-			catch: (cause) => cause,
-		}).pipe(
-			Effect.catch((cause): Effect.Effect<never, ChangedSinceRead | E> => {
-				if (cause instanceof Error && guardRaised(cause))
-					return Effect.fail(new ChangedSinceRead());
-
-				// Anything else is a defect: it is not caught, and the request fails as it would have.
-				return whenNameTaken && isUniqueViolation(cause)
-					? Effect.fail(whenNameTaken())
-					: Effect.die(cause);
-			}),
-		);
-	});
-
-/** Runs a save's batch. The guard's failure becomes ChangedSinceRead; anything else is a defect. */
-export const saveCategories = (statements: D1PreparedStatement[]) =>
-	runBatch(statements);
+/** Runs a save's batch. The guard's failure becomes ChangedSinceRead; anything else is rethrown. */
+export const saveCategories = (
+	db: D1Database,
+	statements: D1PreparedStatement[],
+) => runBatch(db, statements);
 
 /**
  * Runs a batch that sets a name (an add or a rename). The unique name indexes settle two saves at once (migrations 0005
  * and 0052), and their failure becomes the NameTaken refusal.
  */
-export const saveNamedCategory = (statements: D1PreparedStatement[]) =>
-	runBatch(statements, () => new NameTaken());
+export const saveNamedCategory = (
+	db: D1Database,
+	statements: D1PreparedStatement[],
+) => runBatch(db, statements, () => new NameTaken());
 
 /**
  * Reads the list, asks a category rule and saves what it decides in one batch, asking again on the fresh list when the
@@ -180,29 +163,23 @@ export const saveNamedCategory = (statements: D1PreparedStatement[]) =>
  * batch's results for a save. `save` is saveNamedCategory for a rule that sets a name.
  */
 export const decideCategory = <Request, W, E extends Refusal, E2 = never>(
+	db: D1Database,
 	rule: {
 		decide: (
 			request: Request,
 			facts: CategoryFacts,
-		) => Effect.Effect<Option.Option<W>, E>;
+		) => Decided<W, E> | Promise<Decided<W, E>>;
 	},
 	request: Request,
 	statements: (db: D1Database, save: W) => D1PreparedStatement[],
 	save: (
+		db: D1Database,
 		statements: D1PreparedStatement[],
-	) => Effect.Effect<
-		D1Result[],
-		ChangedSinceRead | E2,
-		Database
-	> = saveCategories,
+	) => Promise<Result<D1Result[], ChangedSinceRead | E2>> = saveCategories,
 ) =>
-	Effect.gen(function* () {
-		const db = yield* Database;
-
-		return yield* decideAndSave({
-			facts: categoryFacts,
-			decide: (facts) => rule.decide(request, facts),
-			save: (write) => save(statements(db, write)),
-			gaveUp: "The categories kept changing while one was being saved.",
-		});
+	decideAndSave({
+		facts: () => categoryFacts(db),
+		decide: (facts) => rule.decide(request, facts),
+		save: (write) => save(db, statements(db, write)),
+		gaveUp: "The categories kept changing while one was being saved.",
 	});

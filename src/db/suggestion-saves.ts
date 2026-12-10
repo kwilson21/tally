@@ -1,10 +1,8 @@
 // How the suggestions rules (src/rules/suggestions.ts) read their facts and save what they decide (decisions 190 and
 // 206). The rule decides in TypeScript; the database only checks that what the rule read has not changed since, and
 // raises an error when it has, so an answer is never saved against a question the review no longer asks.
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
-import * as Predicate from "effect/Predicate";
-import { NameTaken, type StoredCategory } from "../rules/categories";
+import { ok, type Result } from "../result";
+import { ListFull, NameTaken, type StoredCategory } from "../rules/categories";
 import {
 	type CategoryMaybeWrite,
 	type FileFacts,
@@ -17,9 +15,8 @@ import {
 	type NeverSuggestRequest,
 	type NeverSuggestWrite,
 } from "../rules/suggestions";
-import type { Refusal } from "../rules/terms";
+import type { Decided, Refusal } from "../rules/terms";
 import { LIST, LIST_VERSION } from "./category-saves";
-import { Database, runWith } from "./database";
 import { decideAndSave, guardedSave } from "./guarded-save";
 import { incomeGuessSql, PERSON_INCOME_SET_SQL } from "./income";
 import { neverSuggestedSql } from "./never-suggest";
@@ -225,7 +222,7 @@ type Decides<Request, W, E> = {
 	decide: (
 		request: Request,
 		facts: MaybeFacts,
-	) => Effect.Effect<Option.Option<W>, E>;
+	) => Decided<W, E> | Promise<Decided<W, E>>;
 };
 
 /**
@@ -236,20 +233,15 @@ export const decideMoneyMaybe = <
 	Request extends { kind: "income" | "transfer"; transactionId: number },
 	E,
 >(
+	db: D1Database,
 	maybeRule: Decides<Request, MoneyMaybeWrite, E>,
 	request: Request,
 ) =>
-	Effect.gen(function* () {
-		const db = yield* Database;
-
-		return yield* decideAndSave({
-			facts: Effect.promise(() =>
-				maybeFacts(db, request.kind, request.transactionId),
-			),
-			decide: (facts) => maybeRule.decide(request, facts),
-			save: (write) => saveBatch(db, moneyMaybeStatements(db, write)),
-			gaveUp: GAVE_UP,
-		});
+	decideAndSave({
+		facts: () => maybeFacts(db, request.kind, request.transactionId),
+		decide: (facts) => maybeRule.decide(request, facts),
+		save: (write) => saveBatch(db, moneyMaybeStatements(db, write)),
+		gaveUp: GAVE_UP,
 	});
 
 /** The same for a category Maybe, whose facts also say whether the category the answer names is active. */
@@ -257,20 +249,16 @@ export const decideCategoryMaybe = <
 	Request extends { transactionId: number; categoryId: number },
 	E,
 >(
+	db: D1Database,
 	maybeRule: Decides<Request, CategoryMaybeWrite, E>,
 	request: Request,
 ) =>
-	Effect.gen(function* () {
-		const db = yield* Database;
-
-		return yield* decideAndSave({
-			facts: Effect.promise(() =>
-				maybeFacts(db, "category", request.transactionId, request.categoryId),
-			),
-			decide: (facts) => maybeRule.decide(request, facts),
-			save: (write) => saveBatch(db, categoryMaybeStatements(db, write)),
-			gaveUp: GAVE_UP,
-		});
+	decideAndSave({
+		facts: () =>
+			maybeFacts(db, "category", request.transactionId, request.categoryId),
+		decide: (facts) => maybeRule.decide(request, facts),
+		save: (write) => saveBatch(db, categoryMaybeStatements(db, write)),
+		gaveUp: GAVE_UP,
 	});
 
 /** The stores the question about item ?1 still asks about, in order, as one text: what the Never suggest rule reads. */
@@ -323,29 +311,31 @@ export const neverSuggestStatements = (
  * Reads the question's stores, asks the rule and keeps the lines it decides in one batch, asking again on fresh stores
  * when the guard raises (decideAndSave). Answers with the stores that got a line.
  */
-export const decideNeverSuggest = <E>(
+export const decideNeverSuggest = async <E>(
+	db: D1Database,
 	storesRule: {
 		decide: (
 			request: NeverSuggestRequest,
 			facts: NeverSuggestFacts,
-		) => Effect.Effect<Option.Option<NeverSuggestWrite>, E>;
+		) => Decided<NeverSuggestWrite, E> | Promise<Decided<NeverSuggestWrite, E>>;
 	},
 	request: NeverSuggestRequest,
-) =>
-	Effect.gen(function* () {
-		const db = yield* Database;
-
-		const { decided } = yield* decideAndSave({
-			facts: Effect.promise(() =>
-				neverSuggestFacts(db, request.kind, request.itemId),
-			),
-			decide: (facts) => storesRule.decide(request, facts),
-			save: (write) => saveBatch(db, neverSuggestStatements(db, write)),
-			gaveUp: GAVE_UP,
-		});
-
-		return Option.getOrUndefined(decided)?.stores ?? [];
+): Promise<Result<string[], E>> => {
+	const result = await decideAndSave({
+		facts: () => neverSuggestFacts(db, request.kind, request.itemId),
+		decide: (facts) => storesRule.decide(request, facts),
+		save: (write) => saveBatch(db, neverSuggestStatements(db, write)),
+		gaveUp: GAVE_UP,
 	});
+
+	if (!result.ok) return result;
+
+	return ok(
+		result.value.decided.kind === "write"
+			? result.value.decided.save.stores
+			: [],
+	);
+};
 
 // A Maybe category answered with a category of the person's own (the rule fileInCategory).
 
@@ -445,34 +435,37 @@ export const fileStatements = (db: D1Database, save: FileWrite) => [
  * guard raises (decideAndSave). The unique indexes on a category's name stay as the backstop: a name they refuse that
  * the rule's own comparison let through is answered as taken. Answers with the category's name and whether it was made.
  */
-export const decideFile = <E extends Refusal>(
+export const decideFile = async <E extends Refusal>(
+	db: D1Database,
 	fileRule: {
 		decide: (
 			request: FileRequest,
 			facts: FileFacts,
-		) => Effect.Effect<Option.Option<FileWrite>, E>;
+		) => Decided<FileWrite, E> | Promise<Decided<FileWrite, E>>;
 	},
 	request: FileRequest,
-) =>
-	Effect.gen(function* () {
-		const db = yield* Database;
-
-		const { decided } = yield* decideAndSave({
-			facts: Effect.promise(() => fileFacts(db, request.transactionId)),
-			decide: (facts) => fileRule.decide(request, facts),
-			save: (write) =>
-				guardedSave(
-					() => db.batch(fileStatements(db, write)),
-					maybeChangedSinceRead,
-					() => new NameTaken(),
-				),
-			gaveUp: GAVE_UP,
-		});
-
-		const write = Option.getOrUndefined(decided);
-
-		return { name: write?.name ?? "", created: write?.create != null };
+): Promise<Result<{ name: string; created: boolean }, E | NameTaken>> => {
+	const result = await decideAndSave({
+		facts: () => fileFacts(db, request.transactionId),
+		decide: (facts) => fileRule.decide(request, facts),
+		save: (write) =>
+			guardedSave(
+				() => db.batch(fileStatements(db, write)),
+				maybeChangedSinceRead,
+				() => new NameTaken(),
+			),
+		gaveUp: GAVE_UP,
 	});
+
+	if (!result.ok) return result;
+
+	const write =
+		result.value.decided.kind === "write"
+			? result.value.decided.save
+			: undefined;
+
+	return ok({ name: write?.name ?? "", created: write?.create != null });
+};
 
 export type FileResult =
 	| { ok: true; name: string; created: boolean }
@@ -485,7 +478,7 @@ export type FileResult =
  * The filing as the rule decides it, for a caller that only tells a full list from every other refusal: the category's
  * name and whether it was made, or why nothing was filed.
  */
-export const fileInNewCategory = (
+export const fileInNewCategory = async (
 	db: D1Database,
 	input: {
 		transactionId: number;
@@ -494,25 +487,22 @@ export const fileInNewCategory = (
 		who: string;
 		typedByPerson?: boolean;
 	},
-): Promise<FileResult> =>
-	runWith(
-		db,
-		decideFile(fileInCategory, {
-			transactionId: input.transactionId,
-			today: input.today,
-			who: input.who,
-			typedByPerson: input.typedByPerson ?? false,
-			target:
-				input.target.kind === "existing"
-					? { categoryId: input.target.id }
-					: { name: input.target.name },
-		}).pipe(
-			Effect.match({
-				onSuccess: (filed): FileResult => ({ ok: true, ...filed }),
-				onFailure: (refusal): FileResult => ({
-					ok: false,
-					reason: Predicate.isTagged(refusal, "ListFull") ? "limit" : "gone",
-				}),
-			}),
-		),
-	);
+): Promise<FileResult> => {
+	const result = await decideFile(db, fileInCategory, {
+		transactionId: input.transactionId,
+		today: input.today,
+		who: input.who,
+		typedByPerson: input.typedByPerson ?? false,
+		target:
+			input.target.kind === "existing"
+				? { categoryId: input.target.id }
+				: { name: input.target.name },
+	});
+
+	if (result.ok) return { ok: true, ...result.value };
+
+	return {
+		ok: false,
+		reason: result.error instanceof ListFull ? "limit" : "gone",
+	};
+};

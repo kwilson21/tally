@@ -4,7 +4,6 @@
 // clock or touches the database. What a question still asks is the page's own read (src/first-tally/first-page.ts),
 // handed in as a fact, so the page and the rule cannot disagree. The deposits, bills and budgets an answer writes have
 // no cap, so the saves' SQL writes them and re-checks each row as it does (decision 209).
-import * as Data from "effect/Data";
 import type { BillSuggestion } from "../bills/find";
 import { keepShown } from "../first-tally/bills";
 import {
@@ -14,6 +13,7 @@ import {
 	keepShownBudgets,
 } from "../first-tally/budgets";
 import { type PayDeposit, payShown } from "../first-tally/pay";
+import { TaggedError } from "../result";
 import { rule, term, unless } from "./terms";
 
 /** A merchant whose money in the pay question asks about, with the deposits behind it. */
@@ -35,28 +35,26 @@ export type TypedAmount = { cents: number } | { error: string };
 // The refusals: one class each, with the sentence a person reads. Where the page names a merchant or a category in
 // the sentence, the class says so.
 
-export class QuestionsNotOpen extends Data.TaggedError("QuestionsNotOpen") {
+export class QuestionsNotOpen extends TaggedError("QuestionsNotOpen") {
 	readonly say = "The setup questions are not open.";
 }
 
 /** The page names the merchant in this sentence. */
-export class PayDepositsChanged extends Data.TaggedError("PayDepositsChanged") {
+export class PayDepositsChanged extends TaggedError("PayDepositsChanged") {
 	readonly say =
 		"Nothing saved. The deposits changed since the page drew, so the question is asked again below.";
 }
 
-export class BudgetsMonthChanged extends Data.TaggedError(
-	"BudgetsMonthChanged",
-) {
+export class BudgetsMonthChanged extends TaggedError("BudgetsMonthChanged") {
 	readonly say = budgetsMonthChangedWords();
 }
 
-export class BudgetsMovedOn extends Data.TaggedError("BudgetsMovedOn") {
+export class BudgetsMovedOn extends TaggedError("BudgetsMovedOn") {
 	readonly say = budgetsMovedOnWords();
 }
 
 /** The page names the category in this sentence. */
-export class BudgetSuggestionChanged extends Data.TaggedError(
+export class BudgetSuggestionChanged extends TaggedError(
 	"BudgetSuggestionChanged",
 ) {
 	readonly say =
@@ -64,7 +62,7 @@ export class BudgetSuggestionChanged extends Data.TaggedError(
 }
 
 /** The page shows the edge's own sentence for the amount typed. */
-export class AmountRefused extends Data.TaggedError("AmountRefused") {
+export class AmountRefused extends TaggedError("AmountRefused") {
 	readonly say = "Enter a dollar amount.";
 }
 

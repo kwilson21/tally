@@ -1,10 +1,9 @@
 import { and, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { union } from "drizzle-orm/sqlite-core";
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import { JEV_THRESHOLD } from "../ai/categorize";
 import { householdToday } from "../dates";
+import { err, ok, type Result } from "../result";
 import { NameTaken, type StoredCategory } from "../rules/categories";
 import {
 	type CreateFacts,
@@ -13,11 +12,13 @@ import {
 	createFromSuggestion as createRule,
 	type DismissWrite,
 	dismissNewCategory,
+	NothingTicked,
+	SuggestionChanged,
 	type SuggestionState,
 } from "../rules/suggestions";
+import type { Decided } from "../rules/terms";
 import { tidyName } from "../transactions/tidy-name";
 import { LIST, LIST_VERSION } from "./category-saves";
-import { Database, runWith } from "./database";
 import { isUniqueViolation } from "./errors";
 import { ChangedSinceRead, decideAndSave, guardedSave } from "./guarded-save";
 import { merchantKeySql } from "./merchant-key";
@@ -557,35 +558,36 @@ const createGuardRaised = leftEmpty("categories", "name");
  * guard raises (decideAndSave). The unique indexes on a category's name stay as the backstop: a name they refuse that
  * the rule's own comparison let through is answered as taken. Answers with what the rule saved.
  */
-export const decideCreate = <E>(
+export const decideCreate = async <E>(
+	db: D1Database,
 	createRule: {
 		decide: (
 			request: CreateRequest,
 			facts: CreateFacts,
-		) => Effect.Effect<Option.Option<CreateWrite>, E>;
+		) => Decided<CreateWrite, E> | Promise<Decided<CreateWrite, E>>;
 	},
 	request: CreateRequest,
-) =>
-	Effect.gen(function* () {
-		const db = yield* Database;
-
-		const { decided } = yield* decideAndSave({
-			facts: Effect.promise(() =>
-				createFacts(db, request.suggestionId, request.shown),
+): Promise<Result<CreateWrite, E | NameTaken>> => {
+	const result = await decideAndSave({
+		facts: () => createFacts(db, request.suggestionId, request.shown),
+		decide: (facts) => createRule.decide(request, facts),
+		save: (write) =>
+			guardedSave(
+				() => db.batch(createStatements(db, write, request.shown)),
+				createGuardRaised,
+				() => new NameTaken(),
 			),
-			decide: (facts) => createRule.decide(request, facts),
-			save: (write) =>
-				guardedSave(
-					() => db.batch(createStatements(db, write, request.shown)),
-					createGuardRaised,
-					() => new NameTaken(),
-				),
-			gaveUp: "A suggestion kept changing while its Yes was being saved.",
-		});
-
-		// The rule's Yes always has something to save, so a write is always here.
-		return Option.getOrThrow(decided);
+		gaveUp: "A suggestion kept changing while its Yes was being saved.",
 	});
+
+	if (!result.ok) return result;
+
+	// The rule's Yes always has something to save, so a write is always here.
+	if (result.value.decided.kind !== "write")
+		throw new Error("Create rule had nothing to do.");
+
+	return ok(result.value.decided.save);
+};
 
 /**
  * The Yes on a suggested new category, as the rule decides it, in the words its callers read: what was filed and
@@ -603,39 +605,37 @@ export const createFromSuggestion = async (
 		whole?: boolean;
 	},
 	actor: string,
-): Promise<CreateResult> =>
-	runWith(
-		db,
-		decideCreate(createRule, {
-			suggestionId: id,
-			...input,
-			whole: input.whole ?? false,
-			today: await householdToday(db),
-			who: actor,
-		}).pipe(
-			Effect.map(
-				(saved): CreateResult => ({
-					ok: true,
-					name: saved.category.name,
-					moved: saved.file.length,
-					filed: saved.file,
-					leftOut: saved.leftOut,
-					attached: saved.category.kind === "attach",
-					restored: saved.category.kind === "restore",
-				}),
-			),
-			Effect.catchTags({
-				SuggestionChanged: (): Effect.Effect<CreateResult> =>
-					Effect.succeed({ ok: false, reason: "gone" }),
-				NothingTicked: (refusal): Effect.Effect<CreateResult> =>
-					Effect.succeed({ ok: false, reason: "empty", error: refusal.say }),
-			}),
-			Effect.catch(
-				(refusal): Effect.Effect<CreateResult> =>
-					Effect.succeed({ ok: false, reason: "invalid", error: refusal.say }),
-			),
-		),
-	);
+): Promise<CreateResult> => {
+	const result = await decideCreate(db, createRule, {
+		suggestionId: id,
+		...input,
+		whole: input.whole ?? false,
+		today: await householdToday(db),
+		who: actor,
+	});
+
+	if (!result.ok) {
+		if (result.error instanceof SuggestionChanged)
+			return { ok: false, reason: "gone" };
+
+		if (result.error instanceof NothingTicked)
+			return { ok: false, reason: "empty", error: result.error.say };
+
+		return { ok: false, reason: "invalid", error: result.error.say };
+	}
+
+	const saved = result.value;
+
+	return {
+		ok: true,
+		name: saved.category.name,
+		moved: saved.file.length,
+		filed: saved.file,
+		leftOut: saved.leftOut,
+		attached: saved.category.kind === "attach",
+		restored: saved.category.kind === "restore",
+	};
+};
 
 /** What the No's rule reads: the suggestion's status and name. */
 export async function suggestionState(
@@ -659,61 +659,62 @@ export async function suggestionState(
  * while the suggestion still has the status the rule read (its guard, decision 190); when it does not, the rule is
  * asked again on the fresh state (decideAndSave), which then refuses. Answers with the suggestion's name.
  */
-export const decideDismiss = <E>(
+export const decideDismiss = async <E>(
+	db: D1Database,
 	dismissRule: {
 		decide: (
 			request: { suggestionId: number },
 			facts: SuggestionState,
-		) => Effect.Effect<Option.Option<DismissWrite>, E>;
+		) => Decided<DismissWrite, E> | Promise<Decided<DismissWrite, E>>;
 	},
 	request: { suggestionId: number },
-) =>
-	Effect.gen(function* () {
-		const db = yield* Database;
-
-		const { facts } = yield* decideAndSave({
-			facts: Effect.promise(() => suggestionState(db, request.suggestionId)),
-			decide: (facts) => dismissRule.decide(request, facts),
-			save: (write) =>
-				Effect.promise(() =>
-					drizzle(db)
-						.update(categorySuggestions)
-						.set({
-							// SAFETY: the rule's machine moves a suggestion only to a status the CHECK allows (schema.ts).
-							status: write.status as SuggestionStatus,
-							decidedAt: sql`datetime('now')`,
-						})
-						.where(
-							and(
-								eq(categorySuggestions.id, write.suggestionId),
-								// SAFETY: as above, for the status the rule read.
-								eq(
-									categorySuggestions.status,
-									write.expectedStatus as SuggestionStatus,
-								),
-							),
-						)
-						.run(),
-				).pipe(
-					Effect.filterOrFail(
-						(result) => result.meta.changes > 0,
-						() => new ChangedSinceRead(),
+): Promise<Result<{ name: string }, E>> => {
+	const result = await decideAndSave({
+		facts: () => suggestionState(db, request.suggestionId),
+		decide: (facts) => dismissRule.decide(request, facts),
+		save: async (write) => {
+			const res = await drizzle(db)
+				.update(categorySuggestions)
+				.set({
+					// SAFETY: the rule's machine moves a suggestion only to a status the CHECK allows (schema.ts).
+					status: write.status as SuggestionStatus,
+					decidedAt: sql`datetime('now')`,
+				})
+				.where(
+					and(
+						eq(categorySuggestions.id, write.suggestionId),
+						// SAFETY: as above, for the status the rule read.
+						eq(
+							categorySuggestions.status,
+							write.expectedStatus as SuggestionStatus,
+						),
 					),
-				),
-			gaveUp: "A suggestion kept changing while its No was being saved.",
-		});
+				)
+				.run();
 
-		return { name: facts.name };
+			return res.meta.changes > 0 ? ok(res) : err(new ChangedSinceRead());
+		},
+		gaveUp: "A suggestion kept changing while its No was being saved.",
 	});
 
+	if (!result.ok) return result;
+
+	return ok({ name: result.value.facts.name });
+};
+
 /** The No on a suggested new category, as the rule decides it: the suggestion's name, or null when the rule refuses. */
-export const dismissSuggestion = (
+export const dismissSuggestion = async (
 	db: D1Database,
 	id: number,
-): Promise<{ name: string } | null> =>
-	runWith(
-		db,
-		decideDismiss(dismissNewCategory, { suggestionId: id }).pipe(
-			Effect.catchTag("SuggestionChanged", () => Effect.succeed(null)),
-		),
-	);
+): Promise<{ name: string } | null> => {
+	const result = await decideDismiss(db, dismissNewCategory, {
+		suggestionId: id,
+	});
+
+	if (!result.ok) {
+		if (result.error instanceof SuggestionChanged) return null;
+		throw result.error;
+	}
+
+	return result.value;
+};

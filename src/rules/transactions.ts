@@ -3,7 +3,7 @@
 // entry with its Undo. Each takes a typed request and what is stored, and is written as a list of its parts (`rule`,
 // in ./terms). Nothing here parses, reads a clock or touches the database. The saves are the older functions that
 // re-check each row in SQL as they write (decision 209), so a change between the read and the save is refused there.
-import * as Data from "effect/Data";
+import { TaggedError } from "../result";
 import {
 	MAX_SELECTED,
 	MAX_UNTICKED,
@@ -16,21 +16,19 @@ import { rule, term, unless } from "./terms";
 // A selection made with Select all is every row the filters match, which has no cap, so its two saves leave each row
 // to SQL (decision 209): the statement picks the rows and writes them, and says which rows it changed.
 
-export class TooManySelected extends Data.TaggedError("TooManySelected") {
+export class TooManySelected extends TaggedError("TooManySelected") {
 	readonly say = TOO_MANY;
 }
 
-export class TooManyUnticked extends Data.TaggedError("TooManyUnticked") {
+export class TooManyUnticked extends TaggedError("TooManyUnticked") {
 	readonly say = TOO_MANY_UNTICKED;
 }
 
-export class NoneSelected extends Data.TaggedError("NoneSelected") {
+export class NoneSelected extends TaggedError("NoneSelected") {
 	readonly say = "Select at least one transaction.";
 }
 
-export class CategoryNotOnTheList extends Data.TaggedError(
-	"CategoryNotOnTheList",
-) {
+export class CategoryNotOnTheList extends TaggedError("CategoryNotOnTheList") {
 	readonly say = "Pick a category from the list.";
 }
 
@@ -106,7 +104,7 @@ export const excludeSelection = rule({
 // Add cash.
 
 /** The page shows the edge's own sentence under each field. */
-export class CashFormNotRead extends Data.TaggedError("CashFormNotRead") {
+export class CashFormNotRead extends TaggedError("CashFormNotRead") {
 	readonly say = "Check the cash entry's fields.";
 }
 
@@ -136,22 +134,22 @@ export type CashWrite<Entry> = { entry: Entry };
 
 // Split, and remove a split.
 
-export class IncomeCantBeSplit extends Data.TaggedError("IncomeCantBeSplit") {
+export class IncomeCantBeSplit extends TaggedError("IncomeCantBeSplit") {
 	readonly say = "Income can't be split.";
 }
 
 /** The page shows the edge's sentence, which names the part. */
-export class SplitPartsNotRead extends Data.TaggedError("SplitPartsNotRead") {
+export class SplitPartsNotRead extends TaggedError("SplitPartsNotRead") {
 	readonly say = "Check the parts.";
 }
 
 /** The page shows the sentence that names the refund and the part. */
-export class RefundAnswersWrong extends Data.TaggedError("RefundAnswersWrong") {
+export class RefundAnswersWrong extends TaggedError("RefundAnswersWrong") {
 	readonly say = "Check which part each refund goes with.";
 }
 
 /** The transaction is not split: the page answers 404. */
-export class NotSplit extends Data.TaggedError("NotSplit") {
+export class NotSplit extends TaggedError("NotSplit") {
 	readonly say = "That transaction isn't split.";
 }
 
@@ -237,19 +235,17 @@ export const removeSplit = rule({
 // The edit panel's save.
 
 /** The page shows the edge's own sentence under each field. */
-export class EditFormNotRead extends Data.TaggedError("EditFormNotRead") {
+export class EditFormNotRead extends TaggedError("EditFormNotRead") {
 	readonly say = "Check the fields.";
 }
 
 /** The page names the refunds' total. */
-export class RefundsExceedAmount extends Data.TaggedError(
-	"RefundsExceedAmount",
-) {
+export class RefundsExceedAmount extends TaggedError("RefundsExceedAmount") {
 	readonly say = "Linked refunds add up to more than that amount.";
 }
 
 /** The page names both totals, or offers the parts at the new total. */
-export class PartsDontAddUp extends Data.TaggedError("PartsDontAddUp") {
+export class PartsDontAddUp extends TaggedError("PartsDontAddUp") {
 	readonly say = "The parts don't add up to that amount.";
 }
 
@@ -364,11 +360,11 @@ export const alwaysUseCategory = rule({
 // Delete a cash entry, and its Undo.
 
 /** Not a cash entry of its own: the page answers 404. */
-export class NotACashEntry extends Data.TaggedError("NotACashEntry") {
+export class NotACashEntry extends TaggedError("NotACashEntry") {
 	readonly say = "That isn't a cash entry.";
 }
 
-export class CashUndoExpired extends Data.TaggedError("CashUndoExpired") {
+export class CashUndoExpired extends TaggedError("CashUndoExpired") {
 	readonly say = "Undo expired. The cash entry stays deleted.";
 }
 

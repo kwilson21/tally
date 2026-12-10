@@ -3,8 +3,8 @@
 // (decision 195), and nothing here parses, reads a clock or touches the database. The save's guard is in
 // src/db/budget-saves.ts (decision 190).
 
-import * as Data from "effect/Data";
 import { nudgeCents } from "../budgets/nudge";
+import { TaggedError } from "../result";
 import { rule, term, unless } from "./terms";
 
 /** What the budget rules read about a category: whether it exists and is archived, and its budget in the month. */
@@ -31,13 +31,11 @@ export type SavingsGoalWrite = {
 
 // The refusals: one class each, with the sentence a person reads.
 
-export class CategoryNotOnBudget extends Data.TaggedError(
-	"CategoryNotOnBudget",
-) {
+export class CategoryNotOnBudget extends TaggedError("CategoryNotOnBudget") {
 	readonly say = "That category isn't on the budget.";
 }
 
-export class NoBudgetToAdjust extends Data.TaggedError("NoBudgetToAdjust") {
+export class NoBudgetToAdjust extends TaggedError("NoBudgetToAdjust") {
 	readonly say = "That category has no budget to adjust yet.";
 }
 

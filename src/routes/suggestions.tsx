@@ -1,4 +1,3 @@
-import * as Effect from "effect/Effect";
 import { type Context, Hono } from "hono";
 import { actor } from "../actor";
 import { addressOf } from "../address";
@@ -10,7 +9,6 @@ import {
 	createFromSuggestion,
 	dismissSuggestion,
 } from "../db/category-suggestions";
-import { type Database, runWith } from "../db/database";
 import { dontUse } from "../db/lookup-saves";
 import {
 	type NameChoice,
@@ -48,11 +46,13 @@ import { DigitsUpTo15, numberOf, textOf } from "../edge-kinds";
 import { hxTrigger } from "../htmx";
 import { DISPLAY_NAME_MAX, MERCHANT_KEY_MAX } from "../limits";
 import { STARTED_ANNOUNCEMENT } from "../resort-toast";
+import { ListFull } from "../rules/categories";
 import { dontUseReply } from "../rules/lookups";
 import {
-	type AlreadyAnswered,
+	AlreadyAnswered,
 	acceptCategoryGuess,
 	answerMoneyMaybe,
+	CategoryGone,
 	chooseCategory,
 	type FileRequest,
 	fileInCategory,
@@ -233,14 +233,14 @@ export async function writeNeverSuggest(
 	db: D1Database,
 	request: NeverSuggestRequest,
 ): Promise<string | null> {
-	const kept = await runWith(
-		db,
-		decideNeverSuggest(neverSuggestStores, request).pipe(
-			Effect.catchTag("AlreadyAnswered", () => Effect.succeed(null)),
-		),
-	);
+	const kept = await decideNeverSuggest(db, neverSuggestStores, request);
 
-	return kept && joinStores([...(await storeLabels(db, kept)).values()]);
+	if (!kept.ok) {
+		if (kept.error instanceof AlreadyAnswered) return null;
+		throw kept.error;
+	}
+
+	return joinStores([...(await storeLabels(db, kept.value)).values()]);
 }
 
 /** The toast's and announcement's words once a question's Yes has written its lines (decision 101). */
@@ -800,14 +800,17 @@ suggestions.post(PATH, async (c) => {
 	if (!item) return stale();
 
 	/** Runs an answer's rule and save. False when the rule refuses because the question was already answered. */
-	const answered = <A,>(program: Effect.Effect<A, AlreadyAnswered, Database>) =>
-		runWith(
-			db,
-			program.pipe(
-				Effect.as(true),
-				Effect.catchTag("AlreadyAnswered", () => Effect.succeed(false)),
-			),
-		);
+	const answered = async <A,>(
+		run: Promise<import("../result").Result<A, AlreadyAnswered>>,
+	): Promise<boolean> => {
+		const res = await run;
+
+		if (res.ok) return true;
+
+		if (res.error instanceof AlreadyAnswered) return false;
+
+		throw res.error;
+	};
 
 	switch (item.kind) {
 		case "income":
@@ -817,7 +820,7 @@ suggestions.post(PATH, async (c) => {
 
 			// A No changes nothing that counts: it hides this one Maybe (decision 101), and the question asks first.
 			const saved = await answered(
-				decideMoneyMaybe(answerMoneyMaybe, {
+				decideMoneyMaybe(db, answerMoneyMaybe, {
 					kind: item.kind,
 					answer,
 					transactionId: item.transactionId,
@@ -869,7 +872,7 @@ suggestions.post(PATH, async (c) => {
 				const saved =
 					item.categoryId !== null &&
 					(await answered(
-						decideCategoryMaybe(acceptCategoryGuess, {
+						decideCategoryMaybe(db, acceptCategoryGuess, {
 							transactionId: item.transactionId,
 							categoryId: item.categoryId,
 							today,
@@ -902,34 +905,28 @@ suggestions.post(PATH, async (c) => {
 						focus: true,
 					});
 
-				const result = await runWith(
-					db,
-					decideFile(fileInCategory, {
-						transactionId: item.transactionId,
-						target,
-						today,
-						who,
-						typedByPerson,
-					}).pipe(
-						Effect.map((filed) => ({ filed })),
-						Effect.catchTags({
-							AlreadyAnswered: () => Effect.succeed({ refused: stale }),
-							CategoryGone: (gone) =>
-								Effect.succeed({ refused: () => again(refuse(), gone.say) }),
-							// The limit is the card's message, with the offer to add to a category the family has.
-							ListFull: () =>
-								Effect.succeed({
-									refused: () => again(refuse(), FULL_NEW_CATEGORY),
-								}),
-						}),
-						Effect.catch((name) =>
-							Effect.succeed({ refused: () => again(refuse(name.say)) }),
-						),
-					),
-				);
+				const result = await decideFile(db, fileInCategory, {
+					transactionId: item.transactionId,
+					target,
+					today,
+					who,
+					typedByPerson,
+				});
 
-				if ("refused" in result) return result.refused();
-				const { name, created } = result.filed;
+				if (!result.ok) {
+					if (result.error instanceof AlreadyAnswered) return stale();
+
+					if (result.error instanceof CategoryGone)
+						return again(refuse(), result.error.say);
+
+					// The limit is the card's message, with the offer to add to a category the family has.
+					if (result.error instanceof ListFull)
+						return again(refuse(), FULL_NEW_CATEGORY);
+
+					return again(refuse(result.error.say));
+				}
+
+				const { name, created } = result.value;
 
 				// Only a new category starts the re-check (decision 157): an Add to changes nothing the run would sort.
 				// The card's same-text peers (the "N more look like this" offer) are read before the run starts and kept out of
@@ -1044,25 +1041,20 @@ suggestions.post(PATH, async (c) => {
 
 				if (!chosenId.ok) return gone();
 
-				const name = await runWith(
-					db,
-					decideCategoryMaybe(chooseCategory, {
-						transactionId: item.transactionId,
-						categoryId: chosenId.value,
-						today,
-						who,
-					}).pipe(
-						Effect.map(({ facts }) => facts.chosen?.name ?? ""),
-						Effect.catchTags({
-							CategoryGone: () => Effect.succeed(null),
-							AlreadyAnswered: () => Effect.succeed(undefined),
-						}),
-					),
-				);
+				const chosenResult = await decideCategoryMaybe(db, chooseCategory, {
+					transactionId: item.transactionId,
+					categoryId: chosenId.value,
+					today,
+					who,
+				});
 
-				if (name === null) return gone();
+				if (!chosenResult.ok) {
+					if (chosenResult.error instanceof CategoryGone) return gone();
 
-				if (name === undefined) return stale();
+					return stale();
+				}
+
+				const name = chosenResult.value.facts.chosen?.name ?? "";
 
 				return done(`Set ${item.label} to ${name}.`, await suggestionQueue(db));
 			}

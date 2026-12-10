@@ -3,8 +3,8 @@
 // (decision 195), and nothing here parses, reads a clock or touches the database. The save's guard is in
 // src/db/feedback-saves.ts (decision 190).
 
-import * as Data from "effect/Data";
 import { FEEDBACK_MESSAGE_MAX } from "../limits";
+import { TaggedError } from "../result";
 import { rule, term, unless } from "./terms";
 
 /** How many messages one sender may store in an hour. */
@@ -48,25 +48,25 @@ export type FeedbackWrite = Omit<
 
 // The refusals: one class each, with the sentence a person reads.
 
-export class FormExpired extends Data.TaggedError("FormExpired") {
+export class FormExpired extends TaggedError("FormExpired") {
 	readonly say =
 		"Your form expired. Review the cleaned message and send again.";
 }
 
-export class MessageTooLong extends Data.TaggedError("MessageTooLong") {
+export class MessageTooLong extends TaggedError("MessageTooLong") {
 	readonly say =
 		`Keep the message to ${FEEDBACK_MESSAGE_MAX.toLocaleString("en-US")} characters.`;
 }
 
-export class NoMessage extends Data.TaggedError("NoMessage") {
+export class NoMessage extends TaggedError("NoMessage") {
 	readonly say = "Write a message before sending.";
 }
 
-export class NotReviewed extends Data.TaggedError("NotReviewed") {
+export class NotReviewed extends TaggedError("NotReviewed") {
 	readonly say = "Review the cleaned message, confirm below, and send again.";
 }
 
-export class TooManyThisHour extends Data.TaggedError("TooManyThisHour") {
+export class TooManyThisHour extends TaggedError("TooManyThisHour") {
 	readonly say =
 		`You've sent ${MAX_FEEDBACK_AN_HOUR} messages this hour. Try again later.`;
 }

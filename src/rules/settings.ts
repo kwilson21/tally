@@ -3,7 +3,7 @@
 // request and what is stored, and is written as a list of its parts (`rule`, in ./terms). The time and the person are
 // inputs (decision 195), and nothing here parses, reads a clock or touches the database. The saves' guards are in
 // src/db/settings-saves.ts (decision 190).
-import * as Data from "effect/Data";
+import { TaggedError } from "../result";
 import { UNDO_MS } from "../undo";
 import { rule, term, unless } from "./terms";
 
@@ -101,7 +101,7 @@ export const saveBankSignInEmails = rule({
 	writesText: "Saves the switch.",
 });
 
-export class AddressNotFound extends Data.TaggedError("AddressNotFound") {
+export class AddressNotFound extends TaggedError("AddressNotFound") {
 	readonly say = "Address not found.";
 }
 
@@ -138,11 +138,11 @@ export const removeSignInAddress = rule({
 
 // The people of the household (the "for" of a purchase).
 
-export class PersonNameTaken extends Data.TaggedError("PersonNameTaken") {
+export class PersonNameTaken extends TaggedError("PersonNameTaken") {
 	readonly say = "That name is already in your household.";
 }
 
-export class PersonGone extends Data.TaggedError("PersonGone") {
+export class PersonGone extends TaggedError("PersonGone") {
 	readonly say = "That person is no longer in your household.";
 }
 
@@ -310,11 +310,11 @@ export const forgetLine = rule({
 		"Forgets the text from now, remembering the rule it had and the time of an earlier Forget, so Undo can put the line back as it was.",
 });
 
-export class NothingToUndo extends Data.TaggedError("NothingToUndo") {
+export class NothingToUndo extends TaggedError("NothingToUndo") {
 	readonly say = "Nothing to undo.";
 }
 
-export class ForgetUndoExpired extends Data.TaggedError("ForgetUndoExpired") {
+export class ForgetUndoExpired extends TaggedError("ForgetUndoExpired") {
 	readonly say = "Undo expired. The line stays forgotten.";
 }
 
@@ -364,17 +364,17 @@ export const undoForget = rule({
 		"Puts the line back as it was before that Forget, with the rule it had unless the text has a newer one.",
 });
 
-export class NoLineToChange extends Data.TaggedError("NoLineToChange") {
+export class NoLineToChange extends TaggedError("NoLineToChange") {
 	readonly say = "Choose a line to change.";
 }
 
 /** The page names the line in this sentence; a rule sheet has no line to name. */
-export class LineTooVague extends Data.TaggedError("LineTooVague") {
+export class LineTooVague extends TaggedError("LineTooVague") {
 	readonly say =
 		"The line covers more than one kind of purchase, so a rule can't be made for it.";
 }
 
-export class NoCategoryChosen extends Data.TaggedError("NoCategoryChosen") {
+export class NoCategoryChosen extends TaggedError("NoCategoryChosen") {
 	readonly say = "Choose a category.";
 }
 

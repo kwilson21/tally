@@ -1,10 +1,10 @@
 // "Don't use this" on a store's lookup line (spec §7; P146 B, #988): the one press that drops the line for a store for good.
-import * as Data from "effect/Data";
 import { next } from "../machines/next";
 import {
 	type StoreLookupState,
 	storeLookupMachine,
 } from "../machines/store-lookup";
+import { TaggedError } from "../result";
 import { type Decided, rule, term, unless } from "./terms";
 
 export type DontUseRequest = { transactionId: number };
@@ -31,12 +31,12 @@ export type DontUseGiven = {
 export type DontUseWrite = { lookupText: string };
 
 /** The sentence a person reads when the line is already gone, or was never asked with one. */
-export class LineNotInUse extends Data.TaggedError("LineNotInUse") {
+export class LineNotInUse extends TaggedError("LineNotInUse") {
 	readonly say = "That line is already gone.";
 }
 
 /** The sentence a person reads when the guess has changed since the page was drawn. */
-export class GuessChanged extends Data.TaggedError("GuessChanged") {
+export class GuessChanged extends TaggedError("GuessChanged") {
 	readonly say = "That guess has changed, so nothing was dropped.";
 }
 

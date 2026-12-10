@@ -1,13 +1,11 @@
 // The read, decide and save loop every converted area shares (decisions 190 and 206). The rule decides in TypeScript;
 // the save's guard raises an error when what the rule read has changed since, and this asks again on fresh facts.
-import * as Data from "effect/Data";
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
-import * as Predicate from "effect/Predicate";
+import { err, ok, type Result, TaggedError } from "../result";
+import type { Decided } from "../rules/terms";
 import { isUniqueViolation } from "./errors";
 
 /** The save found the facts changed since the rule read them. Never shown to a person: the rule is asked again. */
-export class ChangedSinceRead extends Data.TaggedError("ChangedSinceRead") {}
+export class ChangedSinceRead extends TaggedError("ChangedSinceRead") {}
 
 /**
  * Reads the facts, asks the rule and saves what it decides. When the save's guard raises (another writer changed the
@@ -15,45 +13,70 @@ export class ChangedSinceRead extends Data.TaggedError("ChangedSinceRead") {}
  * count; it then gives up with the `gaveUp` error. Answers with the facts it decided on, what the rule decided (nothing,
  * when what was asked is already true), and what the save answered, which is there only when something was saved.
  */
-export const decideAndSave = <F, W, E, S, E2, R1, R2>(steps: {
-	facts: Effect.Effect<F, never, R1>;
-	decide: (facts: F) => Effect.Effect<Option.Option<W>, E>;
-	save: (write: W) => Effect.Effect<S, ChangedSinceRead | E2, R2>;
+export async function decideAndSave<F, W, E, S>(steps: {
+	facts: () => Promise<F>;
+	decide: (facts: F) => Decided<W, E> | Promise<Decided<W, E>>;
+	save: (write: W) => Promise<Result<S, ChangedSinceRead>>;
 	gaveUp: string;
-}) =>
-	Effect.gen(function* () {
-		const facts = yield* steps.facts;
-		const decided = yield* steps.decide(facts);
+}): Promise<
+	Result<{ facts: F; decided: Decided<W, E>; saved: S | undefined }, E>
+>;
+export async function decideAndSave<F, W, E, S, E2>(steps: {
+	facts: () => Promise<F>;
+	decide: (facts: F) => Decided<W, E> | Promise<Decided<W, E>>;
+	save: (write: W) => Promise<Result<S, ChangedSinceRead | E2>>;
+	gaveUp: string;
+}): Promise<
+	Result<
+		{ facts: F; decided: Decided<W, E>; saved: S | undefined },
+		E | Exclude<E2, ChangedSinceRead>
+	>
+>;
+export async function decideAndSave<F, W, E, S, E2 = never>(steps: {
+	facts: () => Promise<F>;
+	decide: (facts: F) => Decided<W, E> | Promise<Decided<W, E>>;
+	save: (write: W) => Promise<Result<S, ChangedSinceRead | E2>>;
+	gaveUp: string;
+}): Promise<
+	Result<{ facts: F; decided: Decided<W, E>; saved: S | undefined }, E | E2>
+> {
+	for (let attempt = 0; attempt < 3; attempt += 1) {
+		const facts = await steps.facts();
+		const decided = await steps.decide(facts);
 
-		const saved = Option.isSome(decided)
-			? yield* steps.save(decided.value)
-			: undefined;
+		if (decided.kind === "refuse") return err(decided.refusal);
 
-		return { facts, decided, saved };
-	}).pipe(
-		Effect.retry({ times: 2, while: Predicate.isTagged("ChangedSinceRead") }),
-		Effect.catchTag("ChangedSinceRead", () =>
-			Effect.die(new Error(steps.gaveUp)),
-		),
-	);
+		if (decided.kind === "nothingToDo")
+			return ok({ facts, decided, saved: undefined });
+
+		const saved = await steps.save(decided.save);
+
+		if (saved.ok) return ok({ facts, decided, saved: saved.value });
+
+		if (!(saved.error instanceof ChangedSinceRead)) return err(saved.error);
+	}
+
+	throw new Error(steps.gaveUp);
+}
 
 /**
  * Runs a save and says what its failure was: the guard's own error (`isGuard`) becomes ChangedSinceRead, a name the
  * unique indexes refuse becomes the refusal `whenNameTaken` makes (for a save that stores a name), and anything else is
- * a defect, so the request fails as it would have.
+ * rethrown, so the request fails as it would have.
  */
-export const guardedSave = <A, E = never>(
+export async function guardedSave<A, E = never>(
 	run: () => Promise<A>,
 	isGuard: (error: Error) => boolean,
 	whenNameTaken?: () => E,
-) =>
-	Effect.tryPromise({ try: run, catch: (cause) => cause }).pipe(
-		Effect.catch((cause): Effect.Effect<never, ChangedSinceRead | E> => {
-			if (cause instanceof Error && isGuard(cause))
-				return Effect.fail(new ChangedSinceRead());
+): Promise<Result<A, ChangedSinceRead | E>> {
+	try {
+		return ok(await run());
+	} catch (cause) {
+		if (cause instanceof Error && isGuard(cause))
+			return err(new ChangedSinceRead());
 
-			return whenNameTaken && isUniqueViolation(cause)
-				? Effect.fail(whenNameTaken())
-				: Effect.die(cause);
-		}),
-	);
+		if (whenNameTaken && isUniqueViolation(cause)) return err(whenNameTaken());
+
+		throw cause;
+	}
+}

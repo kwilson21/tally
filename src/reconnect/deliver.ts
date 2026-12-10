@@ -1,9 +1,6 @@
 // One email to one address (decision 86): Resend first, then Cloudflare's email as the fallback. The bank sign-in reminders
 // and the ready email (decision 134) both send through it, so they share the sender and the failure kinds.
 
-import * as Data from "effect/Data";
-import * as Effect from "effect/Effect";
-
 export const FROM = "Tally <tally@notifs.thesuperhuman.us>";
 
 /** An email's words, the same in HTML and in plain text. */
@@ -24,12 +21,7 @@ export type DeliveryEnv = {
 };
 
 /** What Cloudflare's send answers with: the message's id, which Tally never reads. */
-export type EmailSent = { messageId?: string } | void;
-
-/** Cloudflare's email did not send: it threw, or it did not answer in time. */
-class FallbackFailed extends Data.TaggedError("FallbackFailed")<{
-	readonly kind: "email fallback error" | "email fallback timeout";
-}> {}
+export type EmailSent = unknown;
 
 /** What a send may be told (decision 146). */
 export type DeliverOptions = {
@@ -146,25 +138,30 @@ export async function deliver(
 
 	if (!delivered && env.EMAIL) {
 		const binding = env.EMAIL;
+		const timeoutMs = options.emailTimeoutMs ?? EMAIL_TIMEOUT_MS;
+		let timer: ReturnType<typeof setTimeout> | undefined;
 
 		// Cloudflare's email takes no signal, so a send that hangs cannot be stopped: the wait is, and the try is named a
 		// timeout. Such a send may still arrive later.
-		const failed = await Effect.runPromise(
-			Effect.tryPromise({
-				try: () => binding.send({ to: recipient, from: FROM, ...email }),
-				catch: () => new FallbackFailed({ kind: "email fallback error" }),
-			}).pipe(
-				Effect.timeoutOrElse({
-					duration: options.emailTimeoutMs ?? EMAIL_TIMEOUT_MS,
-					orElse: () =>
-						Effect.fail(new FallbackFailed({ kind: "email fallback timeout" })),
-				}),
-				Effect.match({
-					onFailure: (failure) => failure.kind,
-					onSuccess: () => null,
-				}),
-			),
-		);
+		const failed = await (async () => {
+			try {
+				return await Promise.race([
+					(async () => {
+						await binding.send({ to: recipient, from: FROM, ...email });
+
+						return null;
+					})().catch(() => "email fallback error" as const),
+					new Promise<"email fallback timeout">((resolve) => {
+						timer = setTimeout(
+							() => resolve("email fallback timeout"),
+							timeoutMs,
+						);
+					}),
+				]);
+			} finally {
+				if (timer !== undefined) clearTimeout(timer);
+			}
+		})();
 
 		if (failed === null) delivered = true;
 		else kinds.push(failed);

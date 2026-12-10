@@ -1,8 +1,5 @@
 import { count, gt } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
-import * as Predicate from "effect/Predicate";
 import { type Context, Hono } from "hono";
 import type { Child } from "hono/jsx";
 import { actor } from "../actor";
@@ -32,7 +29,6 @@ import {
 	type PendingSuggestion,
 	pendingSuggestionPage,
 } from "../db/category-suggestions";
-import { type Database, runWith } from "../db/database";
 import { isUniqueViolation } from "../db/errors";
 import { householdPeopleList } from "../db/household-people";
 import {
@@ -981,17 +977,18 @@ settings.post("/settings/merchant-rules/remove", async (c) => {
 	const before = await merchantRules(c.env.DB, switches.names, search, true);
 	const focusRules = before;
 
-	const removed = await runWith(
+	const removedResult = await decideSetting(
 		c.env.DB,
-		decideSetting(
-			removeAlwaysRule,
-			{ merchantKey },
-			(db) => alwaysRuleFacts(db, merchantKey),
-			removeAlwaysRuleStatements,
-		).pipe(
-			Effect.map(({ decided }) => Option.getOrNull(decided)?.merchant ?? null),
-		),
+		removeAlwaysRule,
+		{ merchantKey },
+		(db) => alwaysRuleFacts(db, merchantKey),
+		removeAlwaysRuleStatements,
 	);
+
+	const removed =
+		removedResult.ok && removedResult.value.decided.kind === "write"
+			? removedResult.value.decided.save.merchant
+			: null;
 
 	const view = { rulesSearch: search };
 
@@ -1041,21 +1038,18 @@ settings.post("/settings/never-suggest/remove", async (c) => {
 	const lines = await neverSuggestRules(c.env.DB);
 
 	// A number that is no line's finds no line, so the rule has nothing to do, as for a line already gone.
-	const removed = await runWith(
+	const removedResult = await decideSetting(
 		c.env.DB,
-		decideSetting(
-			removeNeverSuggest,
-			{ id },
-			(db) => neverSuggestLineFacts(db, { id, merchantKey, kind }),
-			removeNeverSuggestStatements,
-		).pipe(
-			Effect.map(({ decided }) => {
-				const write = Option.getOrNull(decided);
-
-				return write && { rule: write.line };
-			}),
-		),
+		removeNeverSuggest,
+		{ id },
+		(db) => neverSuggestLineFacts(db, { id, merchantKey, kind }),
+		removeNeverSuggestStatements,
 	);
+
+	const removed =
+		removedResult.ok && removedResult.value.decided.kind === "write"
+			? { rule: removedResult.value.decided.save.line }
+			: null;
 
 	if (!removed) {
 		// A line that is already gone: a plain form goes back to the rules, as a Remove that worked does.
@@ -1126,25 +1120,23 @@ settings.post("/settings/learned/forget", async (c) => {
 	// The time of the Forget is taken here and handed to the rule (decision 195): the Undo's ten seconds count from it.
 	const forgottenAt = Date.now();
 
-	const id = await runWith(
+	const forgetResult = await decideSetting(
 		c.env.DB,
-		decideSetting(
-			forgetLine,
-			{ text, now: forgottenAt },
-			async (db) => ({
-				learned: line !== undefined,
-				version: await textVersion(db, text),
-			}),
-			forgetStatements,
-		).pipe(
-			// The Forget's own statement answers with its row's number, which the Undo names.
-			// SAFETY: that statement, the second of the batch, ends in RETURNING id, so its first row has an id.
-			Effect.map(
-				({ saved }) =>
-					(saved?.[1]?.results[0] as { id: number } | undefined)?.id ?? 0,
-			),
-		),
+		forgetLine,
+		{ text, now: forgottenAt },
+		async (db) => ({
+			learned: line !== undefined,
+			version: await textVersion(db, text),
+		}),
+		forgetStatements,
 	);
+
+	// The Forget's own statement answers with its row's number, which the Undo names.
+	// SAFETY: that statement, the second of the batch, ends in RETURNING id, so its first row has an id.
+	const id = forgetResult.ok
+		? ((forgetResult.value.saved?.[1]?.results[0] as { id: number } | undefined)
+				?.id ?? 0)
+		: 0;
 
 	if (!c.req.header("HX-Request")) return c.redirect("/settings/learned", 303);
 	// The Undo's time is what is left of the ten seconds since the Forget's stored time, so the button never outlives the window.
@@ -1174,18 +1166,15 @@ settings.post("/settings/learned/undo", async (c) => {
 	// A token that is no Forget's number finds no row, so the rule refuses it as it refuses one already undone.
 	const id = rowIdOrZero(token);
 
-	const refusal = await runWith(
+	const undoResult = await decideSetting(
 		c.env.DB,
-		decideSetting(
-			undoForget,
-			{ id, now: Date.now() },
-			(db) => undoForgetFacts(db, id),
-			undoForgetStatements,
-		).pipe(
-			Effect.as(null),
-			Effect.catch((refused) => Effect.succeed(refused)),
-		),
+		undoForget,
+		{ id, now: Date.now() },
+		(db) => undoForgetFacts(db, id),
+		undoForgetStatements,
 	);
+
+	const refusal = undoResult.ok ? null : undoResult.error;
 
 	if (!c.req.header("HX-Request")) return c.redirect("/settings/learned", 303);
 
@@ -1233,24 +1222,27 @@ settings.post("/settings/learned/change", async (c) => {
 	let answer: { saved: ChangeLineWrite } | { refused: Refusal };
 
 	try {
-		answer = await runWith(
+		const res = await decideSetting(
 			c.env.DB,
-			decideSetting(
-				changeLine,
-				{ text, categoryId: chosen },
-				(db) =>
-					changeLineFacts(
-						db,
-						text,
-						chosen,
-						line ? { name: line.name, vague: line.vague } : null,
-					),
-				changeLineStatements,
-			).pipe(
-				Effect.map(({ decided }) => ({ saved: Option.getOrThrow(decided) })),
-				Effect.catch((refused) => Effect.succeed({ refused })),
-			),
+			changeLine,
+			{ text, categoryId: chosen },
+			(db) =>
+				changeLineFacts(
+					db,
+					text,
+					chosen,
+					line ? { name: line.name, vague: line.vague } : null,
+				),
+			changeLineStatements,
 		);
+
+		answer = res.ok
+			? res.value.decided.kind === "write"
+				? { saved: res.value.decided.save }
+				: (() => {
+						throw new Error("Change line had nothing to do.");
+					})()
+			: { refused: res.error };
 	} catch {
 		const message =
 			"Tally couldn't save that rule, so nothing changed. Try again.";
@@ -1264,7 +1256,7 @@ settings.post("/settings/learned/change", async (c) => {
 		const { refused } = answer;
 
 		// A category that is unknown or archived is refused beside its own line.
-		if (Predicate.isTagged(refused, "NoCategoryChosen")) {
+		if (refused._tag === "NoCategoryChosen") {
 			if (htmx) c.header("HX-Trigger", hxTrigger({ announce: refused.say }));
 
 			return renderPage(c, "learned", {
@@ -1275,7 +1267,7 @@ settings.post("/settings/learned/change", async (c) => {
 
 		// The page names the line that is too vague for a rule.
 		return refuse(
-			Predicate.isTagged(refused, "LineTooVague") && line
+			refused._tag === "LineTooVague" && line
 				? `${line.name} covers more than one kind of purchase, so a rule can't be made for it.`
 				: refused.say,
 		);
@@ -1431,14 +1423,12 @@ settings.post("/settings/suggestions/:id{[0-9]+}/dismiss", async (c) => {
 	if (id === undefined) return changedSuggestion(c);
 
 	// The No retires the suggestion, and the question asks in the card's place (decisions 101, 120).
-	const result = await runWith(
-		db,
-		decideDismiss(dismissNewCategory, { suggestionId: id }).pipe(
-			Effect.catchTag("SuggestionChanged", () => Effect.succeed(null)),
-		),
-	);
+	const dismissResult = await decideDismiss(db, dismissNewCategory, {
+		suggestionId: id,
+	});
 
-	if (!result) return changedSuggestion(c);
+	if (!dismissResult.ok) return changedSuggestion(c);
+	const result = dismissResult.value;
 	const name = tidyName(result.name);
 	const stores = await askedStores(db, id);
 	// The No sends its card's place, so the question is drawn where the card was. A missing or non-numeric place
@@ -1592,18 +1582,16 @@ settings.post("/settings/ai", async (c) => {
 
 	const posted = AI_FEATURES.find((f) => f.key === form.get(FLIPPED))?.key;
 
-	await runWith(
+	await decideSetting(
 		c.env.DB,
-		decideSetting(
-			saveAiSwitchesRule,
-			{
-				posted: next,
-				drawnOn: drawn.flatMap((name) => switchNamed(name) ?? []),
-				flipped: posted,
-			},
-			aiSwitchesFacts,
-			aiSwitchesStatements,
-		),
+		saveAiSwitchesRule,
+		{
+			posted: next,
+			drawnOn: drawn.flatMap((name) => switchNamed(name) ?? []),
+			flipped: posted,
+		},
+		aiSwitchesFacts,
+		aiSwitchesStatements,
 	);
 	const now = await readAiSwitches(c.env.DB);
 
@@ -1650,14 +1638,12 @@ settings.post("/settings/bank-sign-in-emails", async (c) => {
 	if (form.has("remove"))
 		return removeBankSignInEmail(c, textOf(form.get("remove")));
 	const on = form.get("enabled") === "on";
-	await runWith(
+	await decideSetting(
 		c.env.DB,
-		decideSetting(
-			saveBankSignInEmailsRule,
-			{ on },
-			noFacts,
-			bankSignInEmailsStatements,
-		),
+		saveBankSignInEmailsRule,
+		{ on },
+		noFacts,
+		bankSignInEmailsStatements,
 	);
 
 	return done(
@@ -1678,20 +1664,16 @@ async function removeBankSignInEmail(c: Context<App>, posted: string) {
 	if (!read.ok) return bankSignInEmailError(c, read.say, 400);
 	const email = read.value;
 
-	const refused = await runWith(
+	const removeResult = await decideSetting(
 		c.env.DB,
-		decideSetting(
-			removeSignInAddress,
-			{ email, now: Date.now() },
-			(db) => addressFacts(db, email),
-			removeAddressStatements,
-		).pipe(
-			Effect.as(null),
-			Effect.catchTag("AddressNotFound", (refusal) => Effect.succeed(refusal)),
-		),
+		removeSignInAddress,
+		{ email, now: Date.now() },
+		(db) => addressFacts(db, email),
+		removeAddressStatements,
 	);
 
-	if (refused) return bankSignInEmailError(c, refused.say, 404);
+	if (!removeResult.ok)
+		return bankSignInEmailError(c, removeResult.error.say, 404);
 
 	// The list is in address order: the address that takes the removed row's place is the next one, else the one before it.
 	const remaining = (await reconnectRecipients(c.env.DB)).results.map(
@@ -1760,24 +1742,24 @@ settings.post("/settings/people", async (c) => {
 	if (action === "remove") {
 		if (id <= 1) return c.text("Not found", 404);
 
-		const removed = await runWith(
+		const removeResult = await decideSetting(
 			c.env.DB,
-			decideSetting(
-				removePerson,
-				{ id, who: actor(c) },
-				(db) => personFacts(db, id),
-				removePersonStatements,
-			).pipe(
-				// The statement that clears the person's purchases is the batch's second, after the guard.
-				Effect.map(({ decided, saved }) => ({
-					name: Option.getOrThrow(decided).name,
-					count: saved?.[1]?.meta.changes ?? 0,
-				})),
-				Effect.catchTag("PersonGone", () => Effect.succeed(null)),
-			),
+			removePerson,
+			{ id, who: actor(c) },
+			(db) => personFacts(db, id),
+			removePersonStatements,
 		);
 
-		if (!removed) return c.notFound();
+		if (!removeResult.ok) return c.notFound();
+
+		// The statement that clears the person's purchases is the batch's second, after the guard.
+		const removed = {
+			name:
+				removeResult.value.decided.kind === "write"
+					? removeResult.value.decided.save.name
+					: "",
+			count: removeResult.value.saved?.[1]?.meta.changes ?? 0,
+		};
 		const person = { name: removed.name };
 		const { count } = removed;
 
@@ -1803,32 +1785,24 @@ settings.post("/settings/people", async (c) => {
 	const name = typed.value;
 
 	if (action === "add") {
-		const result = await runWith(
+		const addResult = await decideSetting(
 			c.env.DB,
-			decideSetting(
-				addPerson,
-				{ name },
-				noFacts,
-				addPersonStatements,
-				personNameTaken,
-			).pipe(
-				Effect.map(({ saved }) => ({
-					id: Number(saved?.[0]?.meta.last_row_id),
-				})),
-				Effect.catchTag("PersonNameTaken", (refusal) =>
-					Effect.succeed({ refused: refusal.say }),
-				),
-			),
+			addPerson,
+			{ name },
+			noFacts,
+			addPersonStatements,
+			personNameTaken,
 		);
 
-		if ("refused" in result)
+		if (!addResult.ok)
 			return renderPage(c, "people", {
 				peopleAddOpen: true,
-				peopleError: result.refused,
+				peopleError: addResult.error.say,
 				peopleValue: nameValue,
 				status: 422,
 			});
-		const added = result.id;
+		const { saved } = addResult.value;
+		const added = Number(saved?.[0]?.meta.last_row_id);
 
 		return done(c, `Added ${name}`, `Added ${name} to your household.`, {
 			page: "people",
@@ -1839,31 +1813,26 @@ settings.post("/settings/people", async (c) => {
 	}
 
 	if (action === "rename" && id > 1) {
-		const refused = await runWith(
+		const renameResult = await decideSetting(
 			c.env.DB,
-			decideSetting(
-				renamePerson,
-				{ id, name },
-				(db) => personFacts(db, id),
-				renamePersonStatements,
-				personNameTaken,
-			).pipe(
-				Effect.as(null),
-				Effect.catch((refusal) => Effect.succeed(refusal)),
-			),
+			renamePerson,
+			{ id, name },
+			(db) => personFacts(db, id),
+			renamePersonStatements,
+			personNameTaken,
 		);
 
-		if (refused && Predicate.isTagged(refused, "PersonGone"))
-			return c.notFound();
+		if (!renameResult.ok) {
+			if (renameResult.error._tag === "PersonGone") return c.notFound();
 
-		if (refused)
 			return renderPage(c, "people", {
 				peopleOpen: id,
 				peopleErrorPersonId: id,
-				peopleError: refused.say,
+				peopleError: renameResult.error.say,
 				peopleValue: nameValue,
 				status: 422,
 			});
+		}
 
 		return done(c, `Renamed to ${name}`, `Renamed this person to ${name}.`, {
 			page: "people",
@@ -1883,14 +1852,12 @@ settings.post("/settings/time-zone", async (c) => {
 
 	if (!parsed.ok)
 		return renderPage(c, "household", { zoneError: parsed.error, status: 422 });
-	await runWith(
+	await decideSetting(
 		c.env.DB,
-		decideSetting(
-			saveTimeZoneRule,
-			{ zone: parsed.zone },
-			noFacts,
-			timeZoneStatements,
-		),
+		saveTimeZoneRule,
+		{ zone: parsed.zone },
+		noFacts,
+		timeZoneStatements,
 	);
 
 	// The month follows the zone, but the Household page draws only the time zone and the bank sign-in emails, so the
@@ -1908,12 +1875,6 @@ settings.post("/settings/time-zone", async (c) => {
 	);
 });
 
-/** Runs a category rule's program for this request: its database is the request's own (decision 206). */
-const run = (
-	c: Context<App>,
-	program: Effect.Effect<Response | Promise<Response>, never, Database>,
-) => runWith(c.env.DB, program);
-
 /** The typed name, read at the edge (decision 206): the tidied name, or the sentence to show under the field. */
 const typedName = (form: FormData) =>
 	readAtEdge(CategoryName, textOf(form.get("name")));
@@ -1924,29 +1885,25 @@ settings.post("/settings/categories", async (c) => {
 
 	if (!typed.ok) return retry(c, "new", form, { name: typed.say });
 
-	return run(
-		c,
-		decideCategory(
-			addCategory,
-			{ name: typed.value },
-			addCategoryStatements,
-			saveNamedCategory,
-		).pipe(
-			Effect.map(({ saved }) => {
-				const id = Number(saved?.[1]?.meta.last_row_id);
+	const res = await decideCategory(
+		c.env.DB,
+		addCategory,
+		{ name: typed.value },
+		addCategoryStatements,
+		saveNamedCategory,
+	);
 
-				return done(
-					c,
-					`Added ${typed.value}`,
-					`Added ${typed.value}. Set its budget on Home.`,
-					{ page: "categories", focus: id, saved: { kind: "category", id } },
-				);
-			}),
-			// Every refusal of an add is about the name, and is shown under it with the form kept open.
-			Effect.catch((refusal) =>
-				Effect.succeed(retry(c, "new", form, { name: refusal.say })),
-			),
-		),
+	// Every refusal of an add is about the name, and is shown under it with the form kept open.
+	if (!res.ok) return retry(c, "new", form, { name: res.error.say });
+
+	const { saved } = res.value;
+	const id = Number(saved?.[1]?.meta.last_row_id);
+
+	return done(
+		c,
+		`Added ${typed.value}`,
+		`Added ${typed.value}. Set its budget on Home.`,
+		{ page: "categories", focus: id, saved: { kind: "category", id } },
 	);
 });
 
@@ -1966,29 +1923,27 @@ settings.post("/settings/categories/:id{[0-9]+}", async (c) => {
 			: gone(c);
 	}
 
-	return run(
-		c,
-		decideCategory(
-			renameCategory,
-			{ id: id.value, name: typed.value },
-			renameCategoryStatements,
-			saveNamedCategory,
-		).pipe(
-			// A rename marks its own row (P119 A, #71); Archive and Move take the row out of its place, so they mark
-			// nothing. A rename to the name it has saves nothing and gets the same answer (decision 194).
-			Effect.map(() =>
-				done(c, `Saved ${typed.value}`, `Saved ${typed.value}.`, {
-					page: "categories",
-					focus: id.value,
-					saved: { kind: "category", id: id.value },
-				}),
-			),
-			Effect.catchTag("CategoryChanged", () => Effect.succeed(gone(c))),
-			Effect.catch((refusal) =>
-				Effect.succeed(retry(c, id.value, form, { name: refusal.say })),
-			),
-		),
+	const res = await decideCategory(
+		c.env.DB,
+		renameCategory,
+		{ id: id.value, name: typed.value },
+		renameCategoryStatements,
+		saveNamedCategory,
 	);
+
+	if (!res.ok) {
+		if (res.error._tag === "CategoryChanged") return gone(c);
+
+		return retry(c, id.value, form, { name: res.error.say });
+	}
+
+	// A rename marks its own row (P119 A, #71); Archive and Move take the row out of its place, so they mark
+	// nothing. A rename to the name it has saves nothing and gets the same answer (decision 194).
+	return done(c, `Saved ${typed.value}`, `Saved ${typed.value}.`, {
+		page: "categories",
+		focus: id.value,
+		saved: { kind: "category", id: id.value },
+	});
 });
 
 /** The name of the category a rule was asked about, from the list it decided on. */
@@ -2001,27 +1956,24 @@ settings.post("/settings/categories/:id{[0-9]+}/archive", async (c) => {
 	if (!id.ok) return gone(c);
 	const today = await householdToday(c.env.DB);
 
-	return run(
-		c,
-		decideCategory(
-			archiveCategory,
-			{ id: id.value, today },
-			archiveCategoryStatements,
-		).pipe(
-			// A second press finds it archived already and gets the first press's answer (decision 194).
-			Effect.map(({ facts }) => {
-				const name = nameIn(facts, id.value);
+	const res = await decideCategory(
+		c.env.DB,
+		archiveCategory,
+		{ id: id.value, today },
+		archiveCategoryStatements,
+	);
 
-				return done(
-					c,
-					`Archived ${name}`,
-					`Archived ${name}. Its transactions keep their category.`,
-					// Its row is gone, so focus goes to the Archived list it moved to.
-					{ page: "categories", focus: "archived" },
-				);
-			}),
-			Effect.catchTag("CategoryChanged", () => Effect.succeed(gone(c))),
-		),
+	if (!res.ok) return gone(c);
+
+	// A second press finds it archived already and gets the first press's answer (decision 194).
+	const name = nameIn(res.value.facts, id.value);
+
+	return done(
+		c,
+		`Archived ${name}`,
+		`Archived ${name}. Its transactions keep their category.`,
+		// Its row is gone, so focus goes to the Archived list it moved to.
+		{ page: "categories", focus: "archived" },
 	);
 });
 
@@ -2031,34 +1983,29 @@ settings.post("/settings/categories/:id{[0-9]+}/restore", async (c) => {
 	if (!id.ok) return gone(c);
 	const today = await householdToday(c.env.DB);
 
-	return run(
-		c,
-		decideCategory(
-			restoreCategory,
-			{ id: id.value, today },
-			restoreCategoryStatements,
-		).pipe(
-			// A second press finds it back already and gets the first press's answer (decision 194).
-			Effect.map(({ facts }) => {
-				const name = nameIn(facts, id.value);
-
-				return done(c, `Restored ${name}`, `Restored ${name}.`, {
-					page: "categories",
-					focus: id.value,
-				});
-			}),
-			Effect.catchTags({
-				CategoryChanged: () => Effect.succeed(gone(c)),
-				ListFull: (refusal) =>
-					Effect.succeed(
-						renderPage(c, "categories", {
-							restoreError: refusal.say,
-							status: 422,
-						}),
-					),
-			}),
-		),
+	const res = await decideCategory(
+		c.env.DB,
+		restoreCategory,
+		{ id: id.value, today },
+		restoreCategoryStatements,
 	);
+
+	if (!res.ok) {
+		if (res.error._tag === "CategoryChanged") return gone(c);
+
+		return renderPage(c, "categories", {
+			restoreError: res.error.say,
+			status: 422,
+		});
+	}
+
+	// A second press finds it back already and gets the first press's answer (decision 194).
+	const name = nameIn(res.value.facts, id.value);
+
+	return done(c, `Restored ${name}`, `Restored ${name}.`, {
+		page: "categories",
+		focus: id.value,
+	});
 });
 
 // The direction is in the address, so every way of pressing the button sends it.
@@ -2092,16 +2039,15 @@ settings.post(
 			);
 		};
 
-		return run(
-			c,
-			decideCategory(
-				moveCategory,
-				{ id: id.value, direction: direction.value },
-				moveCategoryStatements,
-			).pipe(
-				Effect.map(({ facts }) => moved(nameIn(facts, id.value))),
-				Effect.catchTag("CategoryChanged", () => Effect.succeed(gone(c))),
-			),
+		const res = await decideCategory(
+			c.env.DB,
+			moveCategory,
+			{ id: id.value, direction: direction.value },
+			moveCategoryStatements,
 		);
+
+		if (!res.ok) return gone(c);
+
+		return moved(nameIn(res.value.facts, id.value));
 	},
 );

@@ -1,18 +1,42 @@
-import * as Data from "effect/Data";
 import { describe, expect, it } from "vitest";
-import { rule, term, unless } from "../src/rules/terms";
-import { answerOf, nothingToDo, refuse, write } from "./helpers/rule-answers";
+import { TaggedError } from "../src/result";
+import {
+	type Decided,
+	type Refusal,
+	rule,
+	term,
+	unless,
+} from "../src/rules/terms";
 
-// The one form every Effect rule is written in (decision 206): what is already true is nothing to do, then the
+// The one form every rule is written in (decision 206): what is already true is nothing to do, then the
 // refusals in order, then what to save. A small made-up rule shows it: moving a counter to a number from 0 to 10.
 
-class Locked extends Data.TaggedError("Locked") {
+class Locked extends TaggedError("Locked") {
 	readonly say = "That counter is locked.";
 }
 
-class OutOfRange extends Data.TaggedError("OutOfRange") {
+class OutOfRange extends TaggedError("OutOfRange") {
 	readonly say = "Choose a number from 0 to 10.";
 }
+
+const write = <W>(save: W) => ({ kind: "write" as const, save });
+const nothingToDo = () => ({ kind: "nothingToDo" as const });
+const refuse = (type: string, say: string) => ({
+	kind: "refuse" as const,
+	type,
+	say,
+});
+
+const answerOf = <W, E extends Refusal>(decided: Decided<W, E>) => {
+	switch (decided.kind) {
+		case "write":
+			return write(decided.save);
+		case "nothingToDo":
+			return nothingToDo();
+		case "refuse":
+			return refuse(decided.refusal._tag, decided.refusal.say);
+	}
+};
 
 type Given = { asked: number; now: number; locked: boolean };
 

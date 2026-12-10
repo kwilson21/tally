@@ -1,4 +1,4 @@
-import * as Schema from "effect/Schema";
+import { z } from "zod";
 import { readStoredWith } from "../db/stored-shape";
 import type { Json } from "../json";
 import { sanitizeFeedbackRoute } from "./privacy";
@@ -41,7 +41,7 @@ const isParsedObject = (value: unknown): value is Json =>
  * the normaliser's allowlist is the check (a recursive schema threw on deep text).
  */
 export function normalizeContextText(text: string, from: string) {
-	const value = readStoredWith(Schema.Unknown, text);
+	const value = readStoredWith(z.unknown(), text);
 
 	return isParsedObject(value) ? normalizeFeedbackContext(value, from) : null;
 }

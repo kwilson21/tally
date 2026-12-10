@@ -1,11 +1,8 @@
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import { KEPT_NAMES_LOG_SQL } from "../db/ai-log";
 import { LIST, LIST_VERSION } from "../db/category-saves";
 import { COUNTED_JOINS, INCLUDED_ROW } from "../db/counted-month";
-import { Database } from "../db/database";
 import { decideAndSave, guardedSave } from "../db/guarded-save";
 import { merchantColumnSql, merchantKeySql } from "../db/merchant-key";
 import { SETTLE_SUGGESTION_SQL } from "../db/merchant-names";
@@ -13,6 +10,7 @@ import { jevSaysMixedAmong } from "../db/mixed-trip";
 import { leftEmpty } from "../db/refused";
 import { categories } from "../db/schema";
 import { applyMerchantRuleSql, NEEDS_CATEGORY } from "../db/transactions";
+import { ok, type Result } from "../result";
 import { NameTaken, type StoredCategory } from "../rules/categories";
 import type {
 	FileGroupFacts,
@@ -22,6 +20,7 @@ import type {
 	StoreRuleRequest,
 	StoreRuleWrite,
 } from "../rules/organize";
+import type { Decided } from "../rules/terms";
 import { tidyName } from "./tidy-name";
 
 const NEEDS_CATEGORY_UPDATE = `category_id IS NULL AND ${INCLUDED_ROW} AND is_split = 0 AND flag_income = 0 AND (amount_cents >= 0 OR credit_reviewed = 1) AND (refund_of_id IS NULL OR refund_of_id IN (SELECT id FROM transactions WHERE excluded = 1))`;
@@ -295,134 +294,135 @@ const groupGuardRaised = leftEmpty("categories", "name");
  * and the statements that name the store and file its charges. The category and the filing land together or not at
  * all. Answers with the category's name and the ids of the charges filed.
  */
-export const decideFileGroup = <E>(
+export const decideFileGroup = async <E>(
+	db: D1Database,
 	groupRule: {
 		decide: (
 			request: FileGroupRequest,
 			facts: FileGroupFacts,
-		) => Effect.Effect<Option.Option<FileGroupWrite>, E>;
+		) => Decided<FileGroupWrite, E> | Promise<Decided<FileGroupWrite, E>>;
 	},
 	request: FileGroupRequest,
 	today: string,
-) =>
-	Effect.gen(function* () {
-		const db = yield* Database;
+): Promise<
+	Result<
+		{ categoryId: number; categoryName: string; filed: number[] },
+		E | NameTaken
+	>
+> => {
+	const result = await decideAndSave({
+		facts: () => fileGroupFacts(db, request.merchantKeys),
+		decide: (facts) => groupRule.decide(request, facts),
+		save: async (write) => {
+			const { settles, updates } = groupStatements(
+				db,
+				write.merchantKeys,
+				// The rule names an existing category's id whenever it makes none, so the 0 is never used.
+				write.create
+					? { nameKey: write.create.nameKey }
+					: { id: write.categoryId ?? 0 },
+				write.displayName,
+				write.keptGuessFor,
+				today,
+				write.who,
+			);
 
-		const { decided, saved } = yield* decideAndSave({
-			facts: Effect.promise(() => fileGroupFacts(db, request.merchantKeys)),
-			decide: (facts) => groupRule.decide(request, facts),
-			save: (write) => {
-				const { settles, updates } = groupStatements(
-					db,
-					write.merchantKeys,
-					// The rule names an existing category's id whenever it makes none, so the 0 is never used.
-					write.create
-						? { nameKey: write.create.nameKey }
-						: { id: write.categoryId ?? 0 },
-					write.displayName,
-					write.keptGuessFor,
-					today,
-					write.who,
-				);
+			const before = [
+				// Stays raw: the guard shares the GROUP_VERSION fragment and batches with raw statements.
+				db
+					.prepare(
+						`INSERT INTO categories (name, icon, color) SELECT NULL, 'tag', 'cat-blue' WHERE ${GROUP_VERSION} IS NOT ?2`,
+					)
+					.bind(JSON.stringify(write.merchantKeys), write.expectedVersion),
+				...(write.create
+					? [
+							// Stays raw: the category insert batches with the raw guard above, which a builder query cannot join.
+							db
+								.prepare(
+									"INSERT INTO categories (name, name_key, icon, color, sort_order) VALUES (?, ?, 'tag', ?, ?)",
+								)
+								.bind(
+									write.create.name,
+									write.create.nameKey,
+									write.create.color,
+									write.create.sortOrder,
+								),
+						]
+					: []),
+				...settles,
+			];
 
-				const before = [
-					// Stays raw: the guard shares the GROUP_VERSION fragment and batches with raw statements.
-					db
-						.prepare(
-							`INSERT INTO categories (name, icon, color) SELECT NULL, 'tag', 'cat-blue' WHERE ${GROUP_VERSION} IS NOT ?2`,
-						)
-						.bind(JSON.stringify(write.merchantKeys), write.expectedVersion),
-					...(write.create
-						? [
-								// Stays raw: the category insert batches with the raw guard above, which a builder query cannot join.
-								db
-									.prepare(
-										"INSERT INTO categories (name, name_key, icon, color, sort_order) VALUES (?, ?, 'tag', ?, ?)",
-									)
-									.bind(
-										write.create.name,
-										write.create.nameKey,
-										write.create.color,
-										write.create.sortOrder,
-									),
-							]
-						: []),
-					...settles,
-				];
+			const saved = await guardedSave(
+				() => db.batch([...before, ...updates]),
+				groupGuardRaised,
+				() => new NameTaken(),
+			);
 
-				return guardedSave(
-					() => db.batch([...before, ...updates]),
-					groupGuardRaised,
-					() => new NameTaken(),
-				).pipe(Effect.map((results) => filedIds(results.slice(before.length))));
-			},
-			gaveUp: "A store's charges kept changing while they were being filed.",
-		});
-
-		const write = Option.getOrThrow(decided);
-
-		// A category made in the batch has its number only once the batch has run.
-		const made = write.create
-			? yield* Effect.promise(() =>
-					drizzle(db)
-						.select({ id: categories.id })
-						.from(categories)
-						.where(eq(categories.nameKey, write.create?.nameKey ?? ""))
-						.get(),
-				)
-			: null;
-
-		return {
-			categoryId: write.categoryId ?? made?.id ?? 0,
-			categoryName: write.categoryName,
-			filed: saved ?? [],
-		};
+			return saved.ok ? ok(filedIds(saved.value.slice(before.length))) : saved;
+		},
+		gaveUp: "A store's charges kept changing while they were being filed.",
 	});
+
+	if (!result.ok) return result;
+
+	if (result.value.decided.kind !== "write")
+		throw new Error("File group rule had nothing to do.");
+
+	const write = result.value.decided.save;
+
+	// A category made in the batch has its number only once the batch has run.
+	const made = write.create
+		? await drizzle(db)
+				.select({ id: categories.id })
+				.from(categories)
+				.where(eq(categories.nameKey, write.create.nameKey))
+				.get()
+		: null;
+
+	return ok({
+		categoryId: write.categoryId ?? made?.id ?? 0,
+		categoryName: write.categoryName,
+		filed: result.value.saved ?? [],
+	});
+};
 
 /**
  * Rebuilds Organize's question for the store and category the form posted, asks the rule and, on a Yes, writes the
  * rule (setOrganizeRule, whose SQL carries its own guards: decision 209, the store's charges have no cap). Answers with
  * the question and the merchant keys whose rule was written; none when the rule had nothing to do or the Yes was stale.
  */
-export const decideStoreRule = <E>(
+export const decideStoreRule = async <E>(
+	db: D1Database,
 	storeRule: {
 		decide: (
 			request: StoreRuleRequest,
 			facts: StoreRuleFacts,
-		) => Effect.Effect<Option.Option<StoreRuleWrite>, E>;
+		) => Decided<StoreRuleWrite, E> | Promise<Decided<StoreRuleWrite, E>>;
 	},
 	request: StoreRuleRequest,
 	store: number,
 	categoryId: number,
-) =>
-	Effect.gen(function* () {
-		const db = yield* Database;
+): Promise<{ offer: StoreRuleWrite | null; written: string[] }> => {
+	const offer = await storeOffer(db, store, categoryId);
+	const mixed = offer ? await jevSaysMixedAmong(db, offer.savedIds) : false;
+	const decided = await storeRule.decide(request, { offer, mixed });
 
-		const offer = yield* Effect.promise(() =>
-			storeOffer(db, store, categoryId),
-		);
+	if (decided.kind === "refuse") throw decided.refusal;
 
-		const mixed = offer
-			? yield* Effect.promise(() => jevSaysMixedAmong(db, offer.savedIds))
-			: false;
+	if (decided.kind === "nothingToDo") return { offer: null, written: [] };
 
-		const decided = yield* storeRule.decide(request, { offer, mixed });
+	const write = decided.save;
 
-		if (Option.isNone(decided)) return { offer: null, written: [] };
-		const write = decided.value;
+	const written = await setOrganizeRule(
+		db,
+		write.categoryId,
+		JSON.stringify(write.savedIds),
+		write.merchant,
+		write.who,
+	);
 
-		const written = yield* Effect.promise(() =>
-			setOrganizeRule(
-				db,
-				write.categoryId,
-				JSON.stringify(write.savedIds),
-				write.merchant,
-				write.who,
-			),
-		);
-
-		return { offer: write, written };
-	});
+	return { offer: write, written };
+};
 
 /**
  * Whether every merchant key of a group already has `categoryId` as its rule, so Organize has no question to

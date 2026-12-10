@@ -1,4 +1,4 @@
-import * as Schema from "effect/Schema";
+import { z } from "zod";
 import { isRealMonth } from "../dates";
 import { occurrenceAmountSql } from "../db/bill-amounts";
 import { occurrenceMonthSql, paysBillGroupSql } from "../db/counted-month";
@@ -48,9 +48,13 @@ export function unpaidBillsSentence(bills: UnpaidBill[]): string {
 }
 
 /** One stored bill: a name and a period, and any other keys (billId) left as they are. Checked entry by entry. */
-const isUnpaidBill = Schema.is(
-	Schema.Struct({ name: Schema.String, period: Schema.String }),
-);
+const UnpaidBillSchema = z.looseObject({
+	name: z.string(),
+	period: z.string(),
+});
+
+const isUnpaidBill = (value: unknown): value is UnpaidBill =>
+	UnpaidBillSchema.safeParse(value).success;
 
 /** The bills a purchase's bank change stored, read back for its note; nothing for none or a damaged value. */
 export function parseUnpaidBills(
@@ -58,7 +62,7 @@ export function parseUnpaidBills(
 ): UnpaidBill[] {
 	if (!stored) return [];
 
-	const rows = readStoredWith(Schema.Array(Schema.Unknown), stored);
+	const rows = readStoredWith(z.array(z.unknown()), stored);
 
 	return rows ? rows.filter(isUnpaidBill) : [];
 }

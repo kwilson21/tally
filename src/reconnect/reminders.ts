@@ -1,11 +1,11 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import * as Effect from "effect/Effect";
-import * as Schema from "effect/Schema";
+import { z } from "zod";
 import { daysBefore, householdTimeZone, todayIn } from "../dates";
 import { readBankSignInEmails } from "../db/reconnect";
 import { householdMembers, plaidItems } from "../db/schema";
 import { parseStoredWith } from "../db/stored-shape";
+import type { Json } from "../json";
 import { type DeliveryEnv, deliver, logDeliveries } from "./deliver";
 import { renderReconnectEmail } from "./email";
 
@@ -31,10 +31,10 @@ type ReminderEnv = DeliveryEnv & {
  * The accounts a bank's reminder lists, as stored: each entry has a name and a mask (the SQL writes both, so the mask is a
  * string or null). Extra keys are allowed and stay on the entry.
  */
-const StoredAccounts = Schema.mutable(
-	Schema.Array(
-		Schema.Struct({ name: Schema.String, mask: Schema.NullOr(Schema.String) }),
-	),
+const StoredAccounts = z.array(
+	z
+		.object({ name: z.string(), mask: z.string().nullable() })
+		.catchall(z.custom<Json>(() => true)),
 );
 
 /**
@@ -178,17 +178,14 @@ export async function runReconnectReminders(
 		let sent = false;
 
 		// `deliver` never throws: a failed send is an outcome. The outcomes come back in the recipients' order.
-		const outcomes = await Effect.runPromise(
-			Effect.forEach(
-				recipients.results,
-				({ email: recipient }) =>
-					Effect.promise(async () => {
-						await paced();
+		const outcomes = await mapLimit(
+			recipients.results,
+			REMINDERS_AT_ONCE,
+			async ({ email: recipient }) => {
+				await paced();
 
-						return deliver(env, recipient, email, fetchImpl, timeoutSignal);
-					}),
-				{ concurrency: REMINDERS_AT_ONCE },
-			),
+				return deliver(env, recipient, email, fetchImpl, timeoutSignal);
+			},
 		);
 
 		for (const outcome of outcomes) {
@@ -218,4 +215,25 @@ export async function runReconnectReminders(
 	}
 
 	logDeliveries("reconnect reminders", sentCount, failedCount, failureKinds);
+}
+
+async function mapLimit<T, R>(
+	items: readonly T[],
+	limit: number,
+	fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+	const results = new Array<R>(items.length);
+	const entry = items.entries();
+
+	async function worker() {
+		for (const [index, item] of entry) {
+			results[index] = await fn(item);
+		}
+	}
+
+	await Promise.all(
+		Array.from({ length: Math.min(limit, items.length) }, () => worker()),
+	);
+
+	return results;
 }

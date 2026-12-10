@@ -1,7 +1,5 @@
 import { env } from "cloudflare:workers";
-import * as Effect from "effect/Effect";
 import { beforeEach, describe, expect, it } from "vitest";
-import { runWith } from "../src/db/database";
 import { decideName, nameFacts } from "../src/db/merchant-names";
 import {
 	categoryMaybeStatements,
@@ -588,26 +586,25 @@ describe("a suggested name's guard", () => {
 			)
 			.run();
 
-		await runWith(
+		const outcome = await decideName(
 			db,
-			decideName(
-				{
-					decide: (request, facts) => {
-						asked++;
+			{
+				decide: (request, facts) => {
+					asked++;
 
-						return answerNameSuggestion.decide(
-							request,
-							asked === 1 ? stale : facts,
-						);
-					},
+					return answerNameSuggestion.decide(
+						request,
+						asked === 1 ? stale : facts,
+					);
 				},
-				{
-					merchantKey: "ZED CAFE",
-					choice: { kind: "name", name: "Zed Cafe" },
-					today: TODAY,
-				},
-			).pipe(Effect.asVoid, Effect.orDie),
+			},
+			{
+				merchantKey: "ZED CAFE",
+				choice: { kind: "name", name: "Zed Cafe" },
+				today: TODAY,
+			},
 		);
+		if (!outcome.ok) throw outcome.error;
 
 		// The first answer would have accepted a name that is no longer offered; the second turns the suggestion down.
 		expect(asked).toBe(2);

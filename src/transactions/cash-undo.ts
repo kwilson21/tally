@@ -1,6 +1,6 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import * as Schema from "effect/Schema";
+import { z } from "zod";
 import { canPayPlanSql } from "../db/planned-expenses";
 import { refundFitsSql } from "../db/refunded";
 import { cashDeleteHolds } from "../db/schema";
@@ -20,17 +20,18 @@ export type Snapshot = {
 
 /**
  * A stored row: a plain object, whose keys are the column names and stay as stored (the restore writes each key as a column),
- * and whose values are not checked, since the restore binds them as JSON. Schema.Unknown does not recurse, so a deeply
+ * and whose values are not checked, since the restore binds them as JSON. z.unknown() does not recurse, so a deeply
  * nested value is kept whole.
  */
-const StoredRow = Schema.Record(Schema.String, Schema.Unknown);
+const StoredRow = z.record(z.string(), z.unknown());
 
-const StoredRows = Schema.mutable(Schema.Array(StoredRow));
+const StoredRows = z.array(StoredRow);
 
-const StoredPlans = Schema.mutable(
-	Schema.Array(
-		Schema.Struct({ id: Schema.Number, transaction_id: Schema.Number }),
-	),
+const StoredPlans = z.array(
+	z.looseObject({
+		id: z.custom<number>((v) => typeof v === "number"),
+		transaction_id: z.custom<number>((v) => typeof v === "number"),
+	}),
 );
 
 const jsonColumn = (column: string, alias = "") =>

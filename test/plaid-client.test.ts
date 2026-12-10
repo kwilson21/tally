@@ -1,8 +1,5 @@
-import * as Effect from "effect/Effect";
-import * as Predicate from "effect/Predicate";
-import * as Result from "effect/Result";
-import * as Schema from "effect/Schema";
 import { describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import {
 	askPlaid,
 	createLinkToken,
@@ -12,9 +9,12 @@ import {
 	type LinkTokenRequest,
 	PlaidError,
 	type PlaidFailure,
+	PlaidRefusal,
+	PlaidUnreachable,
 	plaidPost,
 	removeItem,
 } from "../src/plaid/client";
+import type { Result } from "../src/result";
 
 /** The PlaidError a call rejects with; a call that resolves, or rejects with anything else, fails the test. */
 const plaidFailure = (call: Promise<unknown>): Promise<PlaidError> =>
@@ -134,21 +134,22 @@ describe("plaidPost", () => {
 const ENV = { PLAID_CLIENT_ID: "client", PLAID_SECRET: "secret" };
 
 /** A call's answer in a test's words: what Plaid said, or the failure's name, with what a refusal carries. */
-const answered = async <A>(call: Effect.Effect<A, PlaidFailure>) => {
-	const result = await Effect.runPromise(Effect.result(call));
+const answered = async <A>(call: Promise<Result<A, PlaidFailure>>) => {
+	const result = await call;
 
-	if (Result.isSuccess(result)) return { answer: result.success };
-	const failure = result.failure;
+	if (result.ok) return { answer: result.value };
+	const failure = result.error;
 
 	return {
 		failed: failure._tag,
-		said: Predicate.isTagged(failure, "PlaidRefusal")
-			? {
-					error_type: failure.error_type,
-					error_code: failure.error_code,
-					request_id: failure.request_id,
-				}
-			: undefined,
+		said:
+			failure instanceof PlaidRefusal
+				? {
+						error_type: failure.error_type,
+						error_code: failure.error_code,
+						request_id: failure.request_id,
+					}
+				: undefined,
 	};
 };
 
@@ -164,7 +165,7 @@ const says = (body: Json, status = 200) =>
 	vi.fn(async () => Response.json(body, { status }));
 
 describe("askPlaid", () => {
-	const Answer = Schema.Struct({ value: Schema.Number });
+	const Answer = z.object({ value: z.number() });
 
 	const ask = (fetch: typeof globalThis.fetch) =>
 		answered(askPlaid(ENV, "/test", {}, Answer, fetch));
@@ -206,12 +207,11 @@ describe("askPlaid", () => {
 			return new Response(new ReadableStream({ start() {} }));
 		});
 
-		await Effect.runPromise(
-			askPlaid(ENV, "/test", {}, Answer, fetch).pipe(
-				Effect.timeoutOption("20 millis"),
-			),
-		);
+		const result = await askPlaid(ENV, "/test", {}, Answer, fetch, {
+			timeoutMs: 20,
+		});
 
+		expect(!result.ok && result.error).toBeInstanceOf(PlaidUnreachable);
 		expect(signal?.aborted).toBe(true);
 	});
 
@@ -261,7 +261,7 @@ describe("askPlaid", () => {
 });
 
 describe("the client's five calls", () => {
-	type Call = () => Effect.Effect<unknown, PlaidFailure>;
+	type Call = () => Promise<Result<unknown, PlaidFailure>>;
 
 	const LINK = {
 		user: { client_user_id: "u" },

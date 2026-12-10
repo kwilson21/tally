@@ -1,9 +1,6 @@
 import { eq, isNotNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { alias } from "drizzle-orm/sqlite-core";
-import * as Effect from "effect/Effect";
-import * as Schema from "effect/Schema";
-import * as SchemaGetter from "effect/SchemaGetter";
 import { type Context, Hono } from "hono";
 import type { Child } from "hono/jsx";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -45,7 +42,7 @@ import { hxTrigger } from "../htmx";
 import { toCents } from "../money";
 import { netWorthView } from "../net-worth";
 import { afterSyncSteps } from "../plaid/after-sync";
-import { askBank, PlaidBank, plaidBankFor } from "../plaid/bank-request";
+import { askBank, plaidBankFor } from "../plaid/bank-request";
 import type { PlaidEnv } from "../plaid/client";
 import { disconnectStatement, readConnection } from "../plaid/item-store";
 import { sortAfterSync } from "../plaid/sort-after-sync";
@@ -362,29 +359,21 @@ async function readForm(c: Context<App>) {
  * isn't a safe whole number of cents or is past MAX_BALANCE_CENTS either way: net worth refuses that (docs/verification.md,
  * "Numbers"), so one is never saved. toCents names the text it refused, so the text is dropped, never rethrown.
  */
-const BalanceText = Schema.String.pipe(
-	Schema.decodeTo(Schema.NullOr(Schema.Number), {
-		decode: readText<number | null>((text) => {
-			const trimmed = text.trim();
+const BalanceText = readText<number | null>((text) => {
+	const trimmed = text.trim();
 
-			if (trimmed === "") return { value: null };
+	if (trimmed === "") return { value: null };
 
-			try {
-				const cents = toCents(trimmed);
+	try {
+		const cents = toCents(trimmed);
 
-				return Number.isSafeInteger(cents) &&
-					Math.abs(cents) <= MAX_BALANCE_CENTS
-					? { value: cents === 0 ? 0 : cents }
-					: { say: BAD_BALANCE };
-			} catch {
-				return { say: BAD_BALANCE };
-			}
-		}),
-		encode: SchemaGetter.transform((cents: number | null) =>
-			cents === null ? "" : (cents / 100).toFixed(2),
-		),
-	}),
-);
+		return Number.isSafeInteger(cents) && Math.abs(cents) <= MAX_BALANCE_CENTS
+			? { value: cents === 0 ? 0 : cents }
+			: { say: BAD_BALANCE };
+	} catch {
+		return { say: BAD_BALANCE };
+	}
+});
 
 /** A refused size gate: htmx keeps the page with one error toast, and a plain browser gets the page with the sheet open. */
 async function sizeRefused(
@@ -878,10 +867,10 @@ accounts.post("/accounts/:itemId{[0-9]+}/disconnect", async (c) => {
 	// has let it go, or already had. A bank disconnected since the row was read takes no request.
 	const from = (await readConnection(c.env.DB, item.id)) ?? "disconnected";
 
-	const landed = await Effect.runPromise(
-		askBank(from, "DISCONNECT").pipe(
-			Effect.provideService(PlaidBank, plaidBankFor(plaidEnv, item)),
-		),
+	const landed = await askBank(
+		plaidBankFor(plaidEnv, item),
+		from,
+		"DISCONNECT",
 	);
 
 	if (landed.outcome === "waiting") return backToAccounts(c, already);

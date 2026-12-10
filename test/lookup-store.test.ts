@@ -1,5 +1,3 @@
-import * as Effect from "effect/Effect";
-import * as Result from "effect/Result";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	cleanLine,
@@ -15,6 +13,7 @@ import {
 	searchOnce,
 	searchStore,
 } from "../src/ai/lookup-store";
+import type { Result } from "../src/result";
 
 // The store lookup's search module. Every test stubs fetch and the Workers AI binding: no real call is made.
 
@@ -70,21 +69,22 @@ function aiAnswering(reply: string | Error) {
 	return { run } as Ai & { run: typeof run };
 }
 
-/** The error a failed Effect carries, or a test failure when the Effect succeeded. */
-async function failureOf<A, E>(program: Effect.Effect<A, E>): Promise<E> {
-	const result = await Effect.runPromise(Effect.result(program));
+/** The error a failed call carries, or a test failure when the call succeeded. */
+async function failureOf<A, E>(program: Promise<Result<A, E>>): Promise<E> {
+	const result = await program;
 
-	if (Result.isSuccess(result)) throw new Error("expected a failure");
+	if (result.ok) throw new Error("expected a failure");
 
-	return result.failure;
+	return result.error;
 }
 
 describe("searchStore: the request", () => {
 	it("posts the lookup text as the query, with the key as a bearer token", async () => {
 		const fetchImpl = fetchAnswering(200, GOOD_BODY);
 
-		await Effect.runPromise(searchStore(LOOKUP_TEXT, API_KEY, fetchImpl));
+		const result = await searchStore(LOOKUP_TEXT, API_KEY, fetchImpl);
 
+		expect(result.ok).toBe(true);
 		expect(fetchImpl).toHaveBeenCalledTimes(1);
 		const [url, init] = fetchImpl.mock.calls[0] ?? [];
 
@@ -102,17 +102,22 @@ describe("searchStore: the request", () => {
 	});
 
 	it("keeps only each result's title and content", async () => {
-		const response = await Effect.runPromise(
-			searchStore(LOOKUP_TEXT, API_KEY, fetchAnswering(200, GOOD_BODY)),
+		const response = await searchStore(
+			LOOKUP_TEXT,
+			API_KEY,
+			fetchAnswering(200, GOOD_BODY),
 		);
 
 		expect(response).toEqual({
-			results: [
-				{
-					title: "La Coop Arlington",
-					content: "A small grocery co-op in Arlington, Virginia.",
-				},
-			],
+			ok: true,
+			value: {
+				results: [
+					{
+						title: "La Coop Arlington",
+						content: "A small grocery co-op in Arlington, Virginia.",
+					},
+				],
+			},
 		});
 	});
 });
@@ -185,17 +190,13 @@ describe("searchStore: timeout", () => {
 				}),
 		);
 
-		const outcome = Effect.runPromise(
-			Effect.result(searchStore(LOOKUP_TEXT, API_KEY, fetchImpl)),
-		);
+		const outcome = searchStore(LOOKUP_TEXT, API_KEY, fetchImpl);
 
 		await vi.advanceTimersByTimeAsync(10_001);
 
 		const result = await outcome;
 
-		expect(Result.isFailure(result) && result.failure).toBeInstanceOf(
-			SearchUnreachable,
-		);
+		expect(!result.ok && result.error).toBeInstanceOf(SearchUnreachable);
 	});
 });
 
@@ -385,7 +386,7 @@ describe("lineFromResults: the prompt", () => {
 			{ title: "Zed Cafe Arlington", content: "Zed Cafe is a coffee shop." },
 		];
 
-		await Effect.runPromise(lineFromResults(ai, "zed cafe", results));
+		await lineFromResults(ai, "zed cafe", results);
 
 		const input = ai.run.mock.calls[0]?.[1];
 
@@ -404,47 +405,44 @@ describe("lineFromResults: the prompt", () => {
 
 describe("lookUpStore: the whole lookup", () => {
 	it("returns the cleaned line when the results and the reply agree", async () => {
-		const outcome = await Effect.runPromise(
-			lookUpStore(
-				LOOKUP_TEXT,
-				API_KEY,
-				aiAnswering("Coffee shop in Arlington, VA"),
-				fetchAnswering(200, GOOD_BODY),
-			),
+		const outcome = await lookUpStore(
+			LOOKUP_TEXT,
+			API_KEY,
+			aiAnswering("Coffee shop in Arlington, VA"),
+			fetchAnswering(200, GOOD_BODY),
 		);
 
 		expect(outcome).toEqual({
-			kind: "found",
-			line: "Coffee shop in Arlington, VA",
-		} satisfies LookupOutcome);
+			ok: true,
+			value: {
+				kind: "found",
+				line: "Coffee shop in Arlington, VA",
+			} satisfies LookupOutcome,
+		});
 	});
 
 	it("returns nothing_found when the reply says so", async () => {
-		const outcome = await Effect.runPromise(
-			lookUpStore(
-				LOOKUP_TEXT,
-				API_KEY,
-				aiAnswering("nothing found"),
-				fetchAnswering(200, GOOD_BODY),
-			),
+		const outcome = await lookUpStore(
+			LOOKUP_TEXT,
+			API_KEY,
+			aiAnswering("nothing found"),
+			fetchAnswering(200, GOOD_BODY),
 		);
 
-		expect(outcome).toEqual({ kind: "nothing_found" });
+		expect(outcome).toEqual({ ok: true, value: { kind: "nothing_found" } });
 	});
 
 	it("returns nothing_found without calling Workers AI when there are no results", async () => {
 		const ai = aiAnswering("Coffee shop");
 
-		const outcome = await Effect.runPromise(
-			lookUpStore(
-				LOOKUP_TEXT,
-				API_KEY,
-				ai,
-				fetchAnswering(200, { query: LOOKUP_TEXT, results: [] }),
-			),
+		const outcome = await lookUpStore(
+			LOOKUP_TEXT,
+			API_KEY,
+			ai,
+			fetchAnswering(200, { query: LOOKUP_TEXT, results: [] }),
 		);
 
-		expect(outcome).toEqual({ kind: "nothing_found" });
+		expect(outcome).toEqual({ ok: true, value: { kind: "nothing_found" } });
 		expect(ai.run).not.toHaveBeenCalled();
 	});
 
@@ -468,13 +466,11 @@ describe("logging", () => {
 			(name) => vi.spyOn(console, name),
 		);
 
-		await Effect.runPromise(
-			lookUpStore(
-				LOOKUP_TEXT,
-				API_KEY,
-				aiAnswering("Coffee shop in Arlington, VA"),
-				fetchAnswering(200, GOOD_BODY),
-			),
+		await lookUpStore(
+			LOOKUP_TEXT,
+			API_KEY,
+			aiAnswering("Coffee shop in Arlington, VA"),
+			fetchAnswering(200, GOOD_BODY),
 		);
 
 		const logged = spies.flatMap((spy) => spy.mock.calls.flat().map(String));

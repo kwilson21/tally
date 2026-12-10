@@ -1,45 +1,44 @@
 // Archives or restores a category the way the settings screen does: through its rule and its save (the live path),
 // with the household's date passed in. Tests use these instead of writing the category's rows by hand.
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import {
 	archiveCategoryStatements,
 	decideCategory,
 	restoreCategoryStatements,
 } from "../src/db/category-saves";
-import { Database } from "../src/db/database";
+import type { Result } from "../src/result";
 import { archiveCategory, restoreCategory } from "../src/rules/categories";
+import type { Decided } from "../src/rules/terms";
 
 /**
  * True when the rule decided on a change and its save landed. A refusal the old helper answered with false (a full list,
  * a category that is not there) is false here too; anything else still fails the test.
  */
-const landed = (
-	db: D1Database,
-	program: Effect.Effect<boolean, { _tag: string }, Database>,
-) =>
-	Effect.runPromise(
-		program.pipe(
-			Effect.catchTags({
-				ListFull: () => Effect.succeed(false),
-				CategoryChanged: () => Effect.succeed(false),
-			}),
-			Effect.provideService(Database, db),
-		),
-	);
+const landed = async <W>(
+	outcome: Promise<
+		Result<{ decided: Decided<W, { _tag: string }> }, { _tag: string }>
+	>,
+) => {
+	const result = await outcome;
+	if (!result.ok) {
+		if (
+			result.error._tag === "ListFull" ||
+			result.error._tag === "CategoryChanged"
+		) {
+			return false;
+		}
+		throw result.error;
+	}
+	return result.value.decided.kind === "write";
+};
 
 /** Archives the category from `on`, opening its archive period. False when it was already archived. */
 export const archiveOn = (db: D1Database, id: number, on: string) =>
 	landed(
-		db,
 		decideCategory(
+			db,
 			archiveCategory,
 			{ id, today: on },
 			archiveCategoryStatements,
-		).pipe(
-			Effect.map(
-				(answer) => "decided" in answer && Option.isSome(answer.decided),
-			),
 		),
 	);
 
@@ -49,14 +48,10 @@ export const archiveOn = (db: D1Database, id: number, on: string) =>
  */
 export const restoreOn = (db: D1Database, id: number, on: string) =>
 	landed(
-		db,
 		decideCategory(
+			db,
 			restoreCategory,
 			{ id, today: on },
 			restoreCategoryStatements,
-		).pipe(
-			Effect.map(
-				(answer) => "decided" in answer && Option.isSome(answer.decided),
-			),
 		),
 	);

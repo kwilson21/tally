@@ -1,6 +1,4 @@
 import { env } from "cloudflare:workers";
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import { beforeEach, describe, expect, it } from "vitest";
 import { JEV_THRESHOLD } from "../src/ai/categorize";
 import { householdToday } from "../src/dates";
@@ -16,7 +14,6 @@ import {
 	purchaseNamesToAvoid,
 	saveSuggestion,
 } from "../src/db/category-suggestions";
-import { runWith } from "../src/db/database";
 import { addNeverSuggest } from "../src/db/never-suggest";
 import { newCategoryItem } from "../src/db/suggestions-queue";
 import { saveSplit } from "../src/db/transactions";
@@ -2956,29 +2953,34 @@ describe("dismissSuggestion", () => {
 		const seen: (string | null)[] = [];
 
 		const rule = {
-			decide: (request: { suggestionId: number }, facts: SuggestionState) =>
-				Effect.promise(async () => {
-					seen.push(facts.status);
+			decide: async (
+				request: { suggestionId: number },
+				facts: SuggestionState,
+			) => {
+				seen.push(facts.status);
 
-					if (facts.status !== "pending") return Option.none();
+				if (facts.status !== "pending") return { kind: "nothingToDo" } as const;
 
-					// Another request files the suggestion between this read and the save.
-					await db
-						.prepare(
-							"UPDATE category_suggestions SET status = 'created' WHERE id = ?",
-						)
-						.bind(request.suggestionId)
-						.run();
+				// Another request files the suggestion between this read and the save.
+				await db
+					.prepare(
+						"UPDATE category_suggestions SET status = 'created' WHERE id = ?",
+					)
+					.bind(request.suggestionId)
+					.run();
 
-					return Option.some({
+				return {
+					kind: "write",
+					save: {
 						suggestionId: request.suggestionId,
 						status: "dismissed",
 						expectedStatus: "pending",
-					});
-				}),
+					},
+				} as const;
+			},
 		};
 
-		await runWith(db, decideDismiss(rule, { suggestionId: id }));
+		await decideDismiss(db, rule, { suggestionId: id });
 
 		expect(seen).toEqual(["pending", "created"]);
 		expect(await suggestion(id)).toMatchObject({ status: "created" });

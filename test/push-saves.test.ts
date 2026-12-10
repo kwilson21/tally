@@ -1,8 +1,5 @@
 import { env } from "cloudflare:workers";
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import { beforeEach, describe, expect, it } from "vitest";
-import { Database } from "../src/db/database";
 import {
 	decideDevice,
 	deviceFacts,
@@ -208,13 +205,12 @@ describe("the save", () => {
 });
 
 describe("decideDevice", () => {
-	const run = <A, E>(program: Effect.Effect<A, E, Database>) =>
-		Effect.runPromise(program.pipe(Effect.provideService(Database, db)));
-
 	it("stores what the rule decided", async () => {
-		const { decided } = await run(decideDevice(subscribeDevice, request));
+		const outcome = await decideDevice(db, subscribeDevice, request);
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) throw new Error("expected ok");
 
-		expect(Option.isSome(decided)).toBe(true);
+		expect(outcome.value.decided.kind).toBe("write");
 		expect((await rows()).map((r) => r.member)).toEqual([ME]);
 	});
 
@@ -226,23 +222,18 @@ describe("decideDevice", () => {
 
 		await removeMe();
 
-		const late = await run(
-			decideDevice(
-				{
-					decide: (r, facts) => {
-						asked++;
+		const outcome = await decideDevice(
+			db,
+			{
+				decide: (r, facts) => {
+					asked++;
 
-						return subscribeDevice.decide(r, asked === 1 ? stale : facts);
-					},
+					return subscribeDevice.decide(r, asked === 1 ? stale : facts);
 				},
-				request,
-			).pipe(
-				Effect.match({
-					onFailure: (refusal) => refusal._tag,
-					onSuccess: () => "saved",
-				}),
-			),
+			},
+			request,
 		);
+		const late = outcome.ok ? "saved" : outcome.error._tag;
 
 		expect(asked).toBe(2);
 		expect(late).toBe("NotAMember");

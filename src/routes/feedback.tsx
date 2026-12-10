@@ -1,8 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import * as Effect from "effect/Effect";
 import { Hono } from "hono";
-import { runWith } from "../db/database";
 import { decideFeedback } from "../db/feedback-saves";
 import { feedback as feedbackTable } from "../db/schema";
 import {
@@ -20,7 +18,14 @@ import {
 	sanitizeFeedbackRoute,
 } from "../feedback/privacy";
 import { readySql, releaseSql } from "../machines/feedback-filing";
-import { sendFeedback } from "../rules/feedback";
+import {
+	FormExpired,
+	MessageTooLong,
+	NoMessage,
+	NotReviewed,
+	sendFeedback,
+	TooManyThisHour,
+} from "../rules/feedback";
 import type { Refusal } from "../rules/terms";
 import { FeedbackForm, type FeedbackValues } from "../views/feedback-form";
 import { Layout } from "../views/layout";
@@ -166,60 +171,55 @@ feedback.post("/feedback", async (c) => {
 		status: 200 | 400 | 422 | 429,
 		review = false,
 	) =>
-		Effect.succeed({
-			saved: null,
-			page: c.html(
-				view(values, false, {
-					error: refusal.say,
-					diagnosticsEnabled: diagnosticsOn,
-					reviewRequired: review,
-				}),
-				status,
-			),
-		});
-
-	const answer = await runWith(
-		c.env.DB,
-		decideFeedback(sendFeedback, {
-			sender: feedbackLimitId(c.req.header("cookie")),
-			// The time of the send, as SQLite writes it in UTC (decision 195: the rule and the save read no clock).
-			now: new Date().toISOString().slice(0, 19).replace("T", " "),
-			type: sent.type,
-			feeling: sent.feeling,
-			message: sent.message,
-			typedLength: sent.typedLength,
-			reviewed: sent.reviewed,
-			page: sent.from,
-			device: sent.device,
-			clientContext:
-				diagnosticsOn && sent.clientContext
-					? JSON.stringify(sent.clientContext)
-					: null,
-			appVersion: c.env.APP_VERSION || null,
-		}).pipe(
-			Effect.map(({ saved }) => ({ saved: saved ?? null, page: null })),
-			Effect.catchTags({
-				// An expired form gets a new id, so the same message can be sent again.
-				FormExpired: (refusal) =>
-					refused(refusal, 400, true).pipe(
-						Effect.map(({ page }) => ({
-							saved: null,
-							page: Promise.resolve(page).then((response) =>
-								setFeedbackLimitCookie(response, crypto.randomUUID()),
-							),
-						})),
-					),
-				MessageTooLong: (refusal) => refused(refusal, 422),
-				NoMessage: (refusal) => refused(refusal, 422),
-				// An unreviewed message is the form's next step, so it is not an error status.
-				NotReviewed: (refusal) => refused(refusal, 200, true),
-				TooManyThisHour: (refusal) => refused(refusal, 429),
+		c.html(
+			view(values, false, {
+				error: refusal.say,
+				diagnosticsEnabled: diagnosticsOn,
+				reviewRequired: review,
 			}),
-		),
-	);
+			status,
+		);
 
-	if (answer.page) return answer.page;
-	const saved = answer.saved;
+	const answer = await decideFeedback(c.env.DB, sendFeedback, {
+		sender: feedbackLimitId(c.req.header("cookie")),
+		// The time of the send, as SQLite writes it in UTC (decision 195: the rule and the save read no clock).
+		now: new Date().toISOString().slice(0, 19).replace("T", " "),
+		type: sent.type,
+		feeling: sent.feeling,
+		message: sent.message,
+		typedLength: sent.typedLength,
+		reviewed: sent.reviewed,
+		page: sent.from,
+		device: sent.device,
+		clientContext:
+			diagnosticsOn && sent.clientContext
+				? JSON.stringify(sent.clientContext)
+				: null,
+		appVersion: c.env.APP_VERSION || null,
+	});
+
+	if (!answer.ok) {
+		const refusal = answer.error;
+
+		// An expired form gets a new id, so the same message can be sent again.
+		if (refusal instanceof FormExpired)
+			return setFeedbackLimitCookie(
+				await refused(refusal, 400, true),
+				crypto.randomUUID(),
+			);
+
+		if (refusal instanceof MessageTooLong || refusal instanceof NoMessage)
+			return refused(refusal, 422);
+
+		// An unreviewed message is the form's next step, so it is not an error status.
+		if (refusal instanceof NotReviewed) return refused(refusal, 200, true);
+
+		if (refusal instanceof TooManyThisHour) return refused(refusal, 429);
+
+		return refused(refusal, 422);
+	}
+
+	const saved = answer.value.saved;
 
 	if (c.env.FEEDBACK_GITHUB_TOKEN) {
 		// Stays raw: FeedbackRow is snake_case and diagnosticLines reads client_context, which a Drizzle select would rename and drop silently (decision 179).
