@@ -3,8 +3,8 @@ import { HTTPException } from "hono/http-exception";
 import { routePath } from "hono/route";
 import { addressOf } from "./address";
 import { hxTrigger } from "./htmx";
-import { ErrorPage } from "./views/error-page";
-import { Layout } from "./views/layout";
+import { ErrorPage } from "./views/layout/error-page";
+import { Layout } from "./views/layout/layout";
 
 type App = { Bindings: Env; Variables: { actor: string } };
 

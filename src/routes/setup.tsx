@@ -14,9 +14,10 @@ import { hxTrigger } from "../htmx";
 import { vapidKeys } from "../push/keys";
 import { loadsPlaid } from "../security";
 import { flaggedBanks, homeBankNotice } from "../stale-bank";
-import { HomeSeenCheckIn } from "../views/home-seen";
-import { Layout } from "../views/layout";
-import { LinkBank, plaidScripts } from "../views/link-bank";
+import { LinkBank, plaidScripts } from "../views/accounts/link-bank";
+import { YourBanks } from "../views/accounts/your-banks";
+import { HomeSeenCheckIn } from "../views/home/home-seen";
+import { Layout } from "../views/layout/layout";
 import {
 	EmailLine,
 	readingNextLine,
@@ -25,9 +26,8 @@ import {
 	SetupReading,
 	SlowSettingsLink,
 	SortBar,
-} from "../views/setup-reading";
-import { SetupWelcome, WELCOME_HEADING } from "../views/setup-welcome";
-import { YourBanks } from "../views/your-banks";
+} from "../views/setup/setup-reading";
+import { SetupWelcome, WELCOME_HEADING } from "../views/setup/setup-welcome";
 import {
 	drawQuestionScreen,
 	finishPage,

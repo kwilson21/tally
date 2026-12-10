@@ -59,6 +59,7 @@ import {
 	paysPlanGroupSql,
 } from "../db/counted-month";
 import { hasIncomeAnswerSql } from "../db/income";
+import { prepareNumberedStatements } from "../db/plaid-sync";
 import { mergedFlagsSql, pendingNoteWinsSql } from "../machines/note-state";
 import { ownsLeaseSql } from "../machines/plaid-lease";
 
@@ -499,11 +500,5 @@ export function mergePendingIntoPosted(
 		posted.plaidCategory,
 	];
 
-	// D1 wants exactly as many values as the statement's highest numbered parameter.
-	return STATEMENTS.map((sql) =>
-		db.prepare(sql).bind(...values.slice(0, highestParameter(sql))),
-	);
+	return prepareNumberedStatements(db, STATEMENTS, values);
 }
-
-const highestParameter = (sql: string) =>
-	Math.max(...[...sql.matchAll(/\?(\d)/g)].map((found) => Number(found[1])));

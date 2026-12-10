@@ -5,13 +5,11 @@
  * Every write here is one statement or one batch, so the never-both triggers (migration 0053) are the only guard
  * a link needs beyond these checks, and the link reports which one fired.
  */
-import { and, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, lte, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { tidyName } from "../transactions/tidy-name";
 import { paysBillGroupSql, paysPlanGroupSql } from "./counted-month";
-import { merchantColumnSql } from "./merchant-key";
-import { ownNameSql } from "./own-name";
-import { plannedExpenses } from "./schema";
+import { plannedExpenses, transactions } from "./schema";
 
 export type PlannedExpense = {
 	id: number;
@@ -41,7 +39,10 @@ export type PlanPaymentCandidate = {
 
 export type { PlanFields } from "../rules/plans";
 
-const PAYER_NAME = `COALESCE(${ownNameSql("t")}, ${merchantColumnSql("t", "display_name")})`;
+const payerNameExpr = sql<string | null>`COALESCE(
+	COALESCE(transactions.own_name, (SELECT o.own_name FROM transactions o WHERE o.id = transactions.parent_id)),
+	(SELECT m.display_name FROM merchants m WHERE m.raw_name = COALESCE(NULLIF(transactions.merchant_name, ''), transactions.raw_name))
+)`;
 
 /**
  * The one rule that listing, linking and Undo all check (decision 82): money out, not split or income, in the plan's
@@ -126,16 +127,22 @@ export async function plansSetAsideCents(
 
 /** Every plan, in month order, with its payment's date and name when paid. */
 export async function loadPlans(db: D1Database): Promise<PlannedExpense[]> {
-	// Stays raw: the PAYER_NAME fragment is shared by the plan reads (decision 179).
-	const { results } = await db
-		.prepare(
-			`SELECT pe.id, pe.name, pe.amount_cents AS amountCents, pe.month, pe.transaction_id AS transactionId,
-					t.date AS paidDate, ${PAYER_NAME} AS paidName, t.raw_name AS paidRawName, t.amount_cents AS paidAmountCents
-				FROM planned_expenses pe
-				LEFT JOIN transactions t ON t.id = pe.transaction_id
-				ORDER BY pe.month, pe.id`,
-		)
-		.all<PlannedExpense & { paidRawName: string | null }>();
+	const results = await drizzle(db)
+		.select({
+			id: plannedExpenses.id,
+			name: plannedExpenses.name,
+			amountCents: plannedExpenses.amountCents,
+			month: plannedExpenses.month,
+			transactionId: plannedExpenses.transactionId,
+			paidDate: transactions.date,
+			paidName: payerNameExpr,
+			paidRawName: transactions.rawName,
+			paidAmountCents: transactions.amountCents,
+		})
+		.from(plannedExpenses)
+		.leftJoin(transactions, eq(transactions.id, plannedExpenses.transactionId))
+		.orderBy(asc(plannedExpenses.month), asc(plannedExpenses.id))
+		.all();
 
 	return results.map(withPayerName);
 }
@@ -145,17 +152,22 @@ export async function loadPlan(
 	db: D1Database,
 	id: number,
 ): Promise<PlannedExpense | null> {
-	// Stays raw: the PAYER_NAME fragment is shared by the plan reads (decision 179).
-	const row = await db
-		.prepare(
-			`SELECT pe.id, pe.name, pe.amount_cents AS amountCents, pe.month, pe.transaction_id AS transactionId,
-					t.date AS paidDate, ${PAYER_NAME} AS paidName, t.raw_name AS paidRawName, t.amount_cents AS paidAmountCents
-				FROM planned_expenses pe
-				LEFT JOIN transactions t ON t.id = pe.transaction_id
-				WHERE pe.id = ?`,
-		)
-		.bind(id)
-		.first<PlannedExpense & { paidRawName: string | null }>();
+	const row = await drizzle(db)
+		.select({
+			id: plannedExpenses.id,
+			name: plannedExpenses.name,
+			amountCents: plannedExpenses.amountCents,
+			month: plannedExpenses.month,
+			transactionId: plannedExpenses.transactionId,
+			paidDate: transactions.date,
+			paidName: payerNameExpr,
+			paidRawName: transactions.rawName,
+			paidAmountCents: transactions.amountCents,
+		})
+		.from(plannedExpenses)
+		.leftJoin(transactions, eq(transactions.id, plannedExpenses.transactionId))
+		.where(eq(plannedExpenses.id, id))
+		.get();
 
 	return row ? withPayerName(row) : null;
 }
@@ -165,23 +177,32 @@ export async function planPaymentCandidates(
 	db: D1Database,
 	plan: Pick<PlannedExpense, "month" | "amountCents">,
 ): Promise<PlanPaymentCandidate[]> {
-	// Stays raw: the canPayPlanSql and PAYER_NAME fragments are shared (decision 179).
-	const { results } = await db
-		.prepare(
-			`SELECT t.id, t.date, t.amount_cents AS amountCents, ${PAYER_NAME} AS name, t.raw_name AS rawName, t.excluded AS excluded
-			 FROM transactions t
-			 WHERE ${canPayPlanSql("t", "?1")}
-			 ORDER BY ABS(t.amount_cents - ?2), t.date, t.id`,
+	const results = await drizzle(db)
+		.select({
+			id: transactions.id,
+			date: transactions.date,
+			amountCents: transactions.amountCents,
+			name: payerNameExpr,
+			rawName: transactions.rawName,
+			excluded: transactions.excluded,
+		})
+		.from(transactions)
+		.where(
+			and(
+				gt(transactions.amountCents, 0),
+				eq(transactions.isSplit, 0),
+				eq(transactions.flagIncome, 0),
+				sql`substr(${transactions.date}, 1, 7) IN (${plan.month}, substr(date(${plan.month} || '-01', '+1 month'), 1, 7))`,
+				sql`NOT EXISTS (SELECT 1 FROM bill_payments group_bill WHERE group_bill.status = 'linked' AND group_bill.transaction_id IN (SELECT g.id FROM transactions g WHERE g.id IN (transactions.id, transactions.parent_id) OR g.parent_id = transactions.id))`,
+				sql`NOT EXISTS (SELECT 1 FROM planned_expenses group_plan WHERE group_plan.transaction_id IN (SELECT g.id FROM transactions g WHERE g.id IN (transactions.id, transactions.parent_id) OR g.parent_id = transactions.id))`,
+			),
 		)
-		.bind(plan.month, plan.amountCents)
-		.all<{
-			id: number;
-			date: string;
-			amountCents: number;
-			name: string | null;
-			rawName: string;
-			excluded: number;
-		}>();
+		.orderBy(
+			sql`ABS(${transactions.amountCents} - ${plan.amountCents})`,
+			asc(transactions.date),
+			asc(transactions.id),
+		)
+		.all();
 
 	return results.map((row) => ({
 		id: row.id,

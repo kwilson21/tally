@@ -8,15 +8,24 @@ import { askJevCategoryOnly, type JevCategoryResult } from "../ai/categorize";
 import { NONE_FIT } from "../ai/decide";
 import { cleanBankText } from "../clean-bank-text";
 import { householdTimeZone, todayIn } from "../dates";
-import { readAiSwitches, STILL_ON_SQL, stillOnKeys } from "../db/ai-switches";
-import { jevAsksAboutSql } from "../db/counted-month";
+import { readAiSwitches, stillOnKeys } from "../db/ai-switches";
 import {
 	dropReservedJevCallsStatement,
 	giveBackReservedJevCallsStatement,
 	reservedKeyFor,
 } from "../db/jev-calls";
-import { LEARNED_SOURCES_SQL } from "../db/learned-lines";
-import { merchantKeySql } from "../db/merchant-key";
+import {
+	commitSecondAsk,
+	type OwedSecondAskRow,
+	openGuessSql,
+	readSecondAskInputs,
+	readStoreRawNames,
+	readStoresRawNames,
+	releaseSecondAskClaim,
+	type SecondAskMove,
+	secondAskMoveStatements,
+	unchangedGuessGuard,
+} from "../db/lookup-second-ask";
 import {
 	releaseSortingTurn,
 	releaseSortingTurnStatement,
@@ -27,13 +36,9 @@ import {
 import {
 	countWaitingForJev,
 	type JevSeen,
-	type JevSeenColumns,
 	jevInputOf,
-	jevSeenColumnsSql,
 	jevSeenOf,
-	seenSaveGuard,
 } from "../db/transactions";
-import { gaveUpSql } from "../machines/jev-retry";
 import {
 	ASK_BUDGET_MS,
 	type AskResult,
@@ -45,16 +50,11 @@ import {
 	type StepRunner,
 } from "../sort-groups";
 import { lookupAsks } from "./gate";
-import {
-	claimLineForAsk,
-	householdAnsweredSql,
-	learnedTextSnapshot,
-	learnedTexts,
-	lineGuard,
-	lineStandsSql,
-} from "./line";
+import { claimLineForAsk, learnedTextSnapshot, learnedTexts } from "./line";
 import { lookupTextOf } from "./lookup-text";
 import { READ_STEP } from "./privacy-reask";
+
+export { openGuessSql };
 
 /** Rows asked in one run at most (spec §7: the day's cap is the other limit). */
 export const SECOND_ASK_LIMIT = 10;
@@ -101,48 +101,6 @@ export type SecondAskResult =
 	| { id: number; outcome: "yield" }
 	| Exclude<AskResult, { outcome: "answered" }>;
 
-/**
- * A row whose guess is open (spec §5, §7; 987-plan 5.1 point 4), with Q-B1: a row a pending new-category card asks about is not
- * second-asked. A dismissed card no longer asks, so its row stays owed. One fragment, used by the read and by the save.
- */
-// stays raw: a fragment inlined into raw statements (decision 179)
-export const openGuessSql = (
-	a: string,
-) => `(${a}.category_id IS NULL AND ${a}.category_source IS NULL AND ${a}.category_confidence IS NOT NULL
-	AND ${a}.parent_id IS NULL AND ${a}.is_split = 0 AND ${a}.flag_income = 0 AND ${a}.pending = 0
-	AND NOT EXISTS (SELECT 1 FROM category_suggestions ocs WHERE ocs.id = ${a}.category_suggestion_id AND ocs.status = 'pending')
-	AND ${jevAsksAboutSql(a)} AND (${a}.amount_cents >= 0 OR COALESCE(${a}.credit_reviewed, 0) = 1)
-	AND NOT ${gaveUpSql(a)})`;
-
-/** The planned guess must still be open, unanswered, and about exactly the same input facts. */
-function unchangedGuessGuard(row: SecondAskRow) {
-	const seen = seenSaveGuard(row.seen);
-
-	return {
-		sql: `${openGuessSql("transactions")} AND transactions.plaid_transaction_id IS ? AND transactions.category_confidence = ? AND transactions.jev_category_id IS ?
-			AND ${seen.sql}
-            AND EXISTS (SELECT 1 FROM merchant_lookup_texts live_mapping
-                WHERE live_mapping.merchant_key = ${merchantKeySql("transactions")} AND live_mapping.lookup_text = ?)
-			AND NOT EXISTS (SELECT 1 FROM lookup_answers gla WHERE gla.transaction_id = transactions.id)`,
-		binds: [
-			row.plaidTransactionId,
-			row.confidence,
-			row.guessedCategoryId,
-			...seen.binds,
-			row.text,
-		],
-	};
-}
-
-/** The owed rows the read selects: the seen columns, the guess and the lookup text. */
-type OwedRow = JevSeenColumns & {
-	id: number;
-	plaidTransactionId: string | null;
-	confidence: number;
-	guessedCategoryId: number | null;
-	lookupText: string;
-};
-
 /** The cleaned bank texts a lookup text's raw names hold, sorted and distinct (rule 6c reads them). Pure. */
 export function cleanedFor(
 	rawNames: { lookupText: string; rawName: string }[],
@@ -163,7 +121,7 @@ export function cleanedFor(
  * own cleaned text (the household answered for it). Otherwise the first `limit`, newest first, are kept.
  */
 export function secondAskPicks(
-	owed: OwedRow[],
+	owed: OwedSecondAskRow[],
 	rawNames: { lookupText: string; rawName: string }[],
 	ruleTexts: string[],
 	learned: string[],
@@ -235,51 +193,19 @@ export async function readSecondAsk(
 		const timeZone = await householdTimeZone(db);
 		const day = todayIn(timeZone);
 
-		// SAFETY: the batch below lists exactly four statements, in the order of these four result types, so each D1Result is the
-		// type of the statement at its position.
-		const [owed, raw, rules, categories] = (await db.batch([
-			db.prepare(
-				`SELECT t.id AS id, t.plaid_transaction_id AS plaidTransactionId, t.category_confidence AS confidence, t.jev_category_id AS guessedCategoryId,
-					mlt.lookup_text AS lookupText, ${jevSeenColumnsSql()}
-				FROM transactions t JOIN accounts a ON a.id = t.account_id
-				LEFT JOIN household_people hp ON hp.id = t.for_person_id
-				JOIN merchant_lookup_texts mlt ON mlt.merchant_key = ${merchantKeySql("t")}
-				WHERE ${openGuessSql("t")}
-					AND NOT EXISTS (SELECT 1 FROM lookup_answers la WHERE la.transaction_id = t.id)
-                    AND NOT EXISTS (SELECT 1 FROM lookup_second_claims lsc WHERE lsc.transaction_id = t.id)
-					AND ${lineStandsSql("mlt.lookup_text")} AND NOT ${householdAnsweredSql("mlt.lookup_text", "'[]'")}
-				ORDER BY t.date DESC, t.id DESC`,
-			),
-			db.prepare(
-				`SELECT DISTINCT mlt.lookup_text AS lookupText, t.raw_name AS rawName
-				FROM transactions t JOIN merchant_lookup_texts mlt ON mlt.merchant_key = ${merchantKeySql("t")}
-				WHERE ${lineStandsSql("mlt.lookup_text")}`,
-			),
-			db.prepare(
-				`SELECT r.cleaned_text AS cleanedText FROM bank_text_rules r
-				JOIN categories c ON c.id = r.category_id WHERE c.archived = 0`,
-			),
-			db.prepare(
-				"SELECT id, name FROM categories WHERE archived = 0 ORDER BY sort_order",
-			),
-		])) as [
-			D1Result<OwedRow>,
-			D1Result<{ lookupText: string; rawName: string }>,
-			D1Result<{ cleanedText: string }>,
-			D1Result<{ id: number; name: string }>,
-		];
+		const { owed, raw, ruleTexts, categories } = await readSecondAskInputs(db);
 
 		const learned = await learnedTexts(db);
 
 		const picks = secondAskPicks(
-			owed.results,
-			raw.results,
-			rules.results.map((rule) => rule.cleanedText),
+			owed,
+			raw,
+			ruleTexts,
 			learned,
 			SECOND_ASK_LIMIT,
 		);
 
-		if (categories.results.length === 0 || picks.length === 0) {
+		if (categories.length === 0 || picks.length === 0) {
 			await releaseSortingTurn(db, turnId);
 
 			return null;
@@ -291,7 +217,7 @@ export async function readSecondAsk(
 			timeZone,
 			askUntil: Date.now() + ASK_BUDGET_MS,
 			bySync,
-			categories: categories.results,
+			categories,
 			rows: picks,
 		};
 	} catch (error) {
@@ -339,14 +265,7 @@ export async function askSecondRow(
 		}
 
 		// The store's bank texts as they stand now: a raw name a sync added since the plan counts (rule 6c).
-		const current = await db
-			.prepare(
-				`SELECT DISTINCT mlt.lookup_text AS lookupText, t.raw_name AS rawName
-			FROM transactions t JOIN merchant_lookup_texts mlt ON mlt.merchant_key = ${merchantKeySql("t")}
-			WHERE mlt.lookup_text = ?`,
-			)
-			.bind(row.text)
-			.all<{ lookupText: string; rawName: string }>();
+		const current = await readStoreRawNames(db, row.text);
 
 		// Read the current store line, privacy, switches, household answers and unchanged
 		// transaction together: a separate last read would leave an avoidable privacy gap.
@@ -356,8 +275,8 @@ export async function askSecondRow(
 			learnedSource: learned.source,
 			transactionId: row.id,
 			turnId: plan.turnId,
-			cleanedTexts: cleanedFor(current.results, row.text),
-			rawNames: current.results.map((item) => item.rawName),
+			cleanedTexts: cleanedFor(current, row.text),
+			rawNames: current.map((item) => item.rawName),
 			switchKeys: secondAskSwitchKeys(plan.bySync),
 			transactionGuard: {
 				sql: `transactions.id = ? AND ${guess.sql} AND ${turnHeldSql()}`,
@@ -380,12 +299,7 @@ export async function askSecondRow(
 		// Definitely no dispatch: release only this run's claim. If cleanup fails,
 		// retain it conservatively; another run must not guess whether we sent.
 		try {
-			await db
-				.prepare(
-					"DELETE FROM lookup_second_claims WHERE transaction_id = ? AND turn_id = ?",
-				)
-				.bind(row.id, plan.turnId)
-				.run();
+			await releaseSecondAskClaim(db, row.id, plan.turnId);
 		} catch {
 			/* Retaining a claim can lose an optional ask, never duplicate one. */
 		}
@@ -419,25 +333,12 @@ export async function askSecondRow(
 	}
 }
 
-/** What a row's save does: nothing, keep the line-backed guess, record that it was not kept, record only the call, or nothing (refused). */
-type Move =
-	| { kind: "none" }
-	| { kind: "keep"; categoryId: number; confidence: number }
-	| { kind: "not_kept" }
-	| { kind: "asked" }
-	| { kind: "refused" };
-
-/**
- * The move for one row's outcome, pure (spec §5:127 and §7; 987-plan 5.3). A row the household has an answer for (a learned line on
- * its cleaned text) is refused. A None fit, a category not offered, and a tie or less sure answer are not kept. Only a more sure
- * category is kept, and it names a category that is still active.
- */
 export function answerMove(
 	row: SecondAskRow,
 	outcome: SecondAskResult,
 	categories: { id: number; name: string }[],
 	learned: string[],
-): Move {
+): SecondAskMove {
 	if (outcome.outcome !== "answered") {
 		return outcome.outcome === "failed" || outcome.outcome === "lost"
 			? { kind: "asked" }
@@ -466,91 +367,6 @@ export function answerMove(
 }
 
 /**
- * The statements one row's move writes, in order. Every insert selects from `transactions`, so a row deleted since the read
- * writes nothing rather than failing the batch on the foreign key. The guard holds the guess, the seen facts, the line, the
- * switches and the turn, and no answer yet.
- */
-function moveStatements(
-	db: D1Database,
-	row: SecondAskRow & { rawNames: string[] },
-	move: Move,
-	plan: SecondAskPlan,
-	learnedSource: string | null,
-): D1PreparedStatement[] {
-	if (move.kind === "none" || move.kind === "refused") return [];
-
-	if (move.kind === "asked") {
-		return [
-			db
-				.prepare(
-					`INSERT INTO lookup_answers (transaction_id, lookup_text, kept)
-					SELECT transactions.id, ?, 0 FROM transactions WHERE transactions.id = ?
-						AND transactions.plaid_transaction_id IS ? AND transactions.amount_cents = ?
-						AND NOT EXISTS (SELECT 1 FROM lookup_answers fla WHERE fla.transaction_id = transactions.id) AND ${turnHeldSql()}`,
-				)
-				.bind(
-					row.text,
-					row.id,
-					row.plaidTransactionId,
-					row.seen.amountCents,
-					plan.turnId,
-				),
-		];
-	}
-
-	if (learnedSource === null) return [];
-
-	const guess = unchangedGuessGuard(row);
-	const line = lineGuard(row.text, row.cleanedTexts, row.rawNames);
-
-	const guard = {
-		sql: `${guess.sql} AND ${line.sql} AND ${LEARNED_SOURCES_SQL} = ? AND ${STILL_ON_SQL} AND ${turnHeldSql()}`,
-		binds: [
-			...guess.binds,
-			...line.binds,
-			learnedSource,
-			secondAskSwitchKeys(plan.bySync),
-			plan.turnId,
-		],
-	};
-
-	if (move.kind === "not_kept") {
-		return [
-			db
-				.prepare(
-					`INSERT INTO lookup_answers (transaction_id, lookup_text, kept)
-					SELECT transactions.id, ?, 0 FROM transactions WHERE transactions.id = ? AND ${guard.sql}`,
-				)
-				.bind(row.text, row.id, ...guard.binds),
-		];
-	}
-
-	// keep: the guess moves to the line-backed one; the copies are taken from the row by SQL, after the update.
-	return [
-		db
-			.prepare(
-				`UPDATE transactions SET category_confidence = ?, jev_category_id = ?, jev_none_fit = 0, jev_mixed = NULL,
-					jev_also_category_id = NULL, updated_at = datetime('now')
-				WHERE transactions.id = ? AND ${guard.sql} AND EXISTS (SELECT 1 FROM categories sac WHERE sac.id = ? AND sac.archived = 0)`,
-			)
-			.bind(
-				move.confidence,
-				move.categoryId,
-				row.id,
-				...guard.binds,
-				move.categoryId,
-			),
-		db
-			.prepare(
-				`INSERT INTO lookup_answers (transaction_id, lookup_text, kept, kept_category_id, kept_confidence)
-				SELECT transactions.id, ?, 1, transactions.jev_category_id, transactions.category_confidence
-				FROM transactions WHERE transactions.id = ? AND changes() > 0`,
-			)
-			.bind(row.text, row.id),
-	];
-}
-
-/**
  * The save, one batch under the sorting turn (spec §7; 987-plan 5.3): the turn is taken back while its record exists, each row's
  * move is written, what was reserved and not called goes back, the record is dropped, and the turn is released last. A release that
  * changed nothing throws while the record still exists (another run holds the turn), as writeReask does.
@@ -571,14 +387,9 @@ export async function writeSecondAsk(
 	}));
 
 	// One read for every text in the plan: the bank texts as they stand at the save (rule 6c, the save's own guard).
-	const current = await db
-		.prepare(
-			`SELECT DISTINCT mlt.lookup_text AS lookupText, t.raw_name AS rawName
-			FROM transactions t JOIN merchant_lookup_texts mlt ON mlt.merchant_key = ${merchantKeySql("t")}
-			WHERE mlt.lookup_text IN (SELECT value FROM json_each(?))`,
-		)
-		.bind(JSON.stringify([...new Set(plan.rows.map((row) => row.text))]))
-		.all<{ lookupText: string; rawName: string }>();
+	const current = await readStoresRawNames(db, [
+		...new Set(plan.rows.map((row) => row.text)),
+	]);
 
 	const statements: D1PreparedStatement[] = [
 		takeSortingTurnStatement(db, plan.turnId, reservedKey),
@@ -593,8 +404,8 @@ export async function writeSecondAsk(
 
 		const row = {
 			...planned,
-			cleanedTexts: cleanedFor(current.results, planned.text),
-			rawNames: current.results
+			cleanedTexts: cleanedFor(current, planned.text),
+			rawNames: current
 				.filter((item) => item.lookupText === planned.text)
 				.map((item) => item.rawName),
 		};
@@ -608,12 +419,15 @@ export async function writeSecondAsk(
 			asked += 1;
 
 		statements.push(
-			...moveStatements(
+			...secondAskMoveStatements(
 				db,
 				row,
 				answerMove(row, outcome, plan.categories, learned.texts),
-				plan,
-				learned.source,
+				{
+					turnId: plan.turnId,
+					switchKeys: secondAskSwitchKeys(plan.bySync),
+					learnedSource: learned.source,
+				},
 			),
 		);
 	}
@@ -629,16 +443,7 @@ export async function writeSecondAsk(
 		releaseSortingTurnStatement(db, plan.turnId),
 	);
 
-	const saved = await db.batch(statements);
-
-	if ((saved.at(-1)?.meta.changes ?? 0) === 0) {
-		const record = await db
-			.prepare("SELECT key FROM household_settings WHERE key = ?")
-			.bind(reservedKey)
-			.first();
-
-		if (record) throw new Error("sorting turn taken");
-	}
+	await commitSecondAsk(db, statements, reservedKey);
 
 	return { asked };
 }

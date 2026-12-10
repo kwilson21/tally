@@ -1,8 +1,13 @@
-import { eq, sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/d1";
 import { Hono } from "hono";
-import { decideFeedback } from "../db/feedback-saves";
-import { feedback as feedbackTable } from "../db/schema";
+import {
+	claimFeedbackRow,
+	decideFeedback,
+	type FeedbackRow,
+	giveBackFeedback,
+	markFeedbackFiled,
+	readFeedbackRow,
+	retryableFeedbackRows,
+} from "../db/feedback-saves";
 import {
 	diagnosticsEnabled,
 	normalizeContextText,
@@ -17,7 +22,6 @@ import {
 	sanitizeFeedbackMessage,
 	sanitizeFeedbackRoute,
 } from "../feedback/privacy";
-import { readySql, releaseSql } from "../machines/feedback-filing";
 import {
 	FormExpired,
 	MessageTooLong,
@@ -27,8 +31,11 @@ import {
 	TooManyThisHour,
 } from "../rules/feedback";
 import type { Refusal } from "../rules/terms";
-import { FeedbackForm, type FeedbackValues } from "../views/feedback-form";
-import { Layout } from "../views/layout";
+import {
+	FeedbackForm,
+	type FeedbackValues,
+} from "../views/layout/feedback-form";
+import { Layout } from "../views/layout/layout";
 
 type FeedbackEnv = Env & {
 	FEEDBACK_GITHUB_TOKEN?: string;
@@ -39,17 +46,6 @@ type FeedbackEnv = Env & {
 type App = { Bindings: FeedbackEnv; Variables: { actor: string } };
 
 export const feedback = new Hono<App>();
-
-type FeedbackRow = {
-	id: number;
-	type: string;
-	feeling: string;
-	message: string;
-	page: string;
-	device: string;
-	client_context: string | null;
-	attempts: number;
-};
 
 const TYPES = new Set<string>(FEEDBACK_TYPES);
 const FEELINGS = new Set<string>(FEEDBACK_FEELINGS);
@@ -221,11 +217,8 @@ feedback.post("/feedback", async (c) => {
 
 	const saved = answer.value.saved;
 
-	if (c.env.FEEDBACK_GITHUB_TOKEN) {
-		// Stays raw: FeedbackRow is snake_case and diagnosticLines reads client_context, which a Drizzle select would rename and drop silently (decision 179).
-		const row = await c.env.DB.prepare("SELECT * FROM feedback WHERE id = ?")
-			.bind(saved)
-			.first<FeedbackRow>();
+	if (c.env.FEEDBACK_GITHUB_TOKEN && saved !== undefined) {
+		const row = await readFeedbackRow(c.env.DB, saved);
 
 		if (row)
 			c.executionCtx.waitUntil(
@@ -321,21 +314,6 @@ function answerOf(
 	return "FAILED";
 }
 
-/** Gives a claim back for a move the machine makes; the status is stored only when GitHub answered. */
-async function giveBack(
-	db: D1Database,
-	id: number,
-	move: "REJECTED" | "TOKEN_REFUSED" | "FAILED",
-	status?: number,
-) {
-	const statement = db.prepare(releaseSql(move, status !== undefined));
-
-	await (status === undefined
-		? statement.bind(id)
-		: statement.bind(status, id)
-	).run();
-}
-
 /** How long GitHub may take to file one issue. */
 const FILING_TIMEOUT_MS = 15_000;
 
@@ -347,14 +325,7 @@ export async function fileFeedbackIssue(
 ) {
 	const item = row;
 
-	const claim = await db
-		.prepare(
-			`UPDATE feedback SET filing_at = CURRENT_TIMESTAMP, attempts = attempts + 1 WHERE id = ? AND ${readySql()}`,
-		)
-		.bind(item.id)
-		.run();
-
-	if (claim.meta.changes === 0) return;
+	if (!(await claimFeedbackRow(db, item.id))) return;
 	const safeMessage = sanitizeFeedbackMessage(item.message).trim();
 	const safeType = TYPES.has(item.type) ? item.type : "Other";
 	const safeFeeling = FEELINGS.has(item.feeling) ? item.feeling : "Okay";
@@ -401,7 +372,7 @@ export async function fileFeedbackIssue(
 			},
 		);
 	} catch (error) {
-		await giveBack(db, item.id, "FAILED");
+		await giveBackFeedback(db, item.id, "FAILED");
 		throw error;
 	}
 
@@ -410,36 +381,26 @@ export async function fileFeedbackIssue(
 	const answer = answerOf(response.status);
 
 	if (answer !== "ACCEPTED") {
-		await giveBack(db, item.id, answer, response.status);
+		await giveBackFeedback(db, item.id, answer, response.status);
 		throw new FilingError(response.status);
 	}
 
 	// The deadline also covers reading the answer, so a body that stalls is a failed try too, and gives the claim back.
 	// GitHub answered, so its status is written even when the body cannot be read.
 	const issue = await readIssue(response).catch(async (error) => {
-		await giveBack(db, item.id, "FAILED", response.status);
+		await giveBackFeedback(db, item.id, "FAILED", response.status);
 		throw error;
 	});
 
 	const number = issue?.number;
 
 	// A 2xx with no number (or a null body) is a failed try, and its status is written, as any other failure's is.
-	if (!Number.isInteger(number)) {
-		await giveBack(db, item.id, "FAILED", response.status);
+	if (!Number.isInteger(number) || number === undefined) {
+		await giveBackFeedback(db, item.id, "FAILED", response.status);
 		throw new Error("Feedback GitHub response had no issue number");
 	}
 
-	// If GitHub created the issue and this write fails, the next try files it again: a duplicate. No machine can close
-	// that gap, since the number is never stored (decision 221).
-	await drizzle(db)
-		.update(feedbackTable)
-		.set({
-			githubIssueNumber: number,
-			filedAt: sql`CURRENT_TIMESTAMP`,
-			lastStatus: response.status,
-		})
-		.where(eq(feedbackTable.id, item.id))
-		.run();
+	await markFeedbackFiled(db, item.id, number, response.status);
 }
 
 export async function retryFeedback(
@@ -448,12 +409,9 @@ export async function retryFeedback(
 ) {
 	if (env.DEMO === "true" || !env.FEEDBACK_GITHUB_TOKEN) return;
 
-	const rows = await env.DB.prepare(
-		// The created_at wait is the retry's own, not part of the machine's rule for an unfiled row.
-		`SELECT * FROM feedback WHERE ${readySql()} AND created_at <= datetime('now', '-10 minutes') ORDER BY id LIMIT 20`,
-	).all<FeedbackRow>();
+	const rows = await retryableFeedbackRows(env.DB);
 
-	for (const row of rows.results) {
+	for (const row of rows) {
 		try {
 			await fileFeedbackIssue(
 				env.DB,

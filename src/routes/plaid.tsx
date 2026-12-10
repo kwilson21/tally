@@ -1,15 +1,13 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/d1";
 import { Hono } from "hono";
 import { actor } from "../actor";
 import { householdToday } from "../dates";
+import { isSetUp, readFirstTally } from "../db/first-tally";
 import {
-	isSetUp,
-	readFirstTally,
-	strokeStatement,
-	takeBackQuestionStrokes,
-} from "../db/first-tally";
-import { plaidItems } from "../db/schema";
+	clearAttention,
+	linkPlaidItem,
+	readConnection,
+	readStoredPlaidItem,
+} from "../db/plaid-items";
 import { readAtEdge } from "../edge";
 import { RowId } from "../edge-kinds";
 import { hxTrigger } from "../htmx";
@@ -25,7 +23,6 @@ import {
 	PlaidError,
 	removeItem,
 } from "../plaid/client";
-import { clearAttention, readConnection } from "../plaid/item-store";
 import { syncItemAndSort } from "../plaid/sort-after-sync";
 import { decryptToken, encryptToken, isValidKey } from "../plaid/token-crypto";
 import { linkBank } from "../rules/accounts";
@@ -90,18 +87,7 @@ async function storedItem(db: D1Database, id: string) {
 
 	if (!read.ok) return null;
 
-	return drizzle(db)
-		.select({
-			id: plaidItems.id,
-			// Raw bytes: the column is read as SQL so the token stays the D1 blob, unchanged (decryptToken takes ArrayBuffer or Uint8Array).
-			access_token_encrypted: sql<ArrayBuffer>`${plaidItems.accessTokenEncrypted}`,
-			institution_name: plaidItems.institutionName,
-		})
-		.from(plaidItems)
-		.where(
-			and(eq(plaidItems.id, read.value), isNull(plaidItems.disconnectedAt)),
-		)
-		.get();
+	return readStoredPlaidItem(db, read.value);
 }
 
 function logPlaidRequestId(cause: unknown) {
@@ -301,17 +287,13 @@ plaid.post("/plaid/exchange", async (c) => {
 				c.env.TOKEN_ENCRYPTION_KEY ?? "",
 			);
 
-			// D1 returns the batch's results in statement order, so the first is the bank's insert and its last_row_id is the new row.
-			const [inserted] = await c.env.DB.batch([
-				c.env.DB.prepare(
-					"INSERT INTO plaid_items (access_token_encrypted, institution_name, linked_by, plaid_item_id) VALUES (?, ?, ?, ?)",
-				).bind(encrypted, link.institution, link.who, link.plaidItemId),
-				strokeStatement(c.env.DB, "bank", link.today),
-				// A bank linked during setup takes the questions back (#578): the new bank's deposits and charges are asked again.
-				takeBackQuestionStrokes(c.env.DB, link.institution),
-			]);
-
-			itemId = Number(inserted?.meta.last_row_id);
+			itemId = await linkPlaidItem(c.env.DB, {
+				encryptedToken: encrypted,
+				institution: link.institution,
+				who: link.who,
+				plaidItemId: link.plaidItemId,
+				today: link.today,
+			});
 		} catch (error) {
 			try {
 				await orThrow(removeItem(c.env, exchanged.access_token));

@@ -4,49 +4,48 @@
 // bills step's kept count and total), so a change made elsewhere, in the Transactions panel or on Bills, adds no line.
 // The strokes never overwrite a stroke's first day (markStroke).
 
-import { eq } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/d1";
 import { type BillSuggestion, loadBillSuggestions } from "../bills/find";
 import { matchBillPayments } from "../bills/match";
-import { insertBillStatements } from "../bills/write";
 import {
 	firstBudgetSuggestion,
 	fullMonths,
 	type MonthSpent,
 	monthlyMeanCents,
 } from "../budgets/first-suggestion";
-import { householdToday, isRealMonth } from "../dates";
+import { householdToday } from "../dates";
 import { readAiSwitches } from "../db/ai-switches";
-import {
-	COUNTED_JOINS,
-	COUNTED_SPENDING,
-	countedCategorySql,
-	countedMonthSql,
-} from "../db/counted-month";
 import {
 	anyQuestionAnswered,
 	type BillsKept,
 	type BudgetAnswer,
+	budgetAppliesSql,
+	budgetAskedSql,
+	budgetsStrokeGuard,
 	type FirstTally,
-	keepBudgetStatement,
-	keptBillStatement,
 	markStroke,
+	NO_PAY_LEFT_SQL,
 	type PayAnswer,
 	type PayRecord,
-	payAnswerStatement,
+	readActiveBillNames,
+	readBudgetsAskedCategories,
 	readFirstTally,
-	strokeStatement,
+	readHistoryFirstDate,
+	readMonthlySpent,
+	readNothingAskedCounts,
+	readPayRows,
+	saveBudgetAnswersBatch,
+	saveKeptBillsBatch,
+	savePayAnswer,
+	savingsAnswerStatement,
+	savingsCopyStatement,
+	savingsOpen,
+	settleBudgetsStroke,
 } from "../db/first-tally";
-import { PERSON_INCOME_SET_SQL, storedIncomeGuessSql } from "../db/income";
-import { merchantKeySql } from "../db/merchant-key";
 import { merchantDisplayNames } from "../db/merchant-names";
-import { currentGoalSql } from "../db/savings-goals";
-import { bills } from "../db/schema";
-import { askedSql, payAskedSql } from "../db/suggestions-queue";
 import { needsCategoryCount } from "../db/transactions";
 import { readMonthSummary } from "../month-summary";
 import { tidyName } from "../transactions/tidy-name";
-import type { FinishRows } from "../views/setup-finish";
+import type { FinishRows } from "../views/setup/setup-finish";
 import { billsLedgerLine, splitKeepable } from "./bills";
 import {
 	type BudgetAsk,
@@ -61,6 +60,16 @@ import {
 	finishSavingsLine,
 } from "./finish";
 import { type PayDeposit, payLedgerLine, shownPayValues } from "./pay";
+
+export {
+	budgetAppliesSql,
+	budgetAskedSql,
+	budgetsStrokeGuard,
+	NO_PAY_LEFT_SQL,
+	savingsAnswerStatement,
+	savingsCopyStatement,
+	savingsOpen,
+};
 
 /** A merchant whose money in Tally marked as income, and the deposits behind the question. */
 export type PayMerchant = {
@@ -154,33 +163,9 @@ export type BudgetsStep =
 			nothingAsked: NothingAsked | null;
 	  };
 
-/**
- * The history's first date (MIN(date) over every transaction). The suggestions' months come from it (fullMonths), so the
- * budgets step's read and a suggested answer's write both use this one query, and they can't drift apart.
- */
-const HISTORY_FIRST_SQL = "SELECT MIN(date) AS first FROM transactions";
-
-/** The money in Tally marked as income that nobody has decided, one row per deposit the pay questions cover (payAskedSql). */
-const PAY_SQL = `SELECT t.id AS id, ${merchantKeySql("t")} AS key, m.display_name AS displayName, t.date AS date, -t.amount_cents AS cents
-	FROM transactions t LEFT JOIN merchants m ON m.raw_name = ${merchantKeySql("t")}
-	WHERE ${payAskedSql("t")}`;
-
-/** True when the pay question has nothing left to ask: PAY_SQL's own predicate, so the strokes' guard can't drift from the page's query. */
-export const NO_PAY_LEFT_SQL = `NOT EXISTS (SELECT 1 FROM transactions t WHERE ${payAskedSql("t")})`;
-
-type PayRow = {
-	id: number;
-	key: string;
-	displayName: string | null;
-	date: string;
-	cents: number;
-};
-
 /** The pay merchants still to ask, one per merchant, in key order. */
 export async function payMerchants(db: D1Database): Promise<PayMerchant[]> {
-	const { results } = await db
-		.prepare(`${PAY_SQL} ORDER BY key, t.date`)
-		.all<PayRow>();
+	const results = await readPayRows(db);
 
 	const byKey = new Map<string, PayMerchant>();
 
@@ -225,35 +210,16 @@ export async function answerPay(
 		]),
 	);
 
-	const shown = `[${shownPayValues(merchant).join(",")}]`;
+	const shownJson = `[${shownPayValues(merchant).join(",")}]`;
 
-	const shownWhere = `${payAskedSql("transactions")}
-				AND transactions.id IN (SELECT json_extract(value, '$.id') FROM json_each(?))
-				AND NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE NOT EXISTS (SELECT 1 FROM transactions s
-					WHERE s.id = json_extract(j.value, '$.id') AND s.date = json_extract(j.value, '$.date')
-					AND -s.amount_cents = json_extract(j.value, '$.cents')
-					AND ${merchantKeySql("s")} = json_extract(j.value, '$.key') AND ${payAskedSql("s")}))`;
-
-	// The answer record goes first, so it reads each deposit's guess before the UPDATE clears it (decision 155). Only a
-	// deposit whose guess is in the income Maybe range is a Maybe, so a sure or too-low guess, or money marked income with
-	// no guess, records nothing. It has the same WHERE as the UPDATE, so a stale answer records nothing either.
-	const [, changed] = await db.batch([
-		db
-			.prepare(
-				`INSERT INTO maybe_answers (kind, confidence, answer, household_day)
-				SELECT 'income', ${storedIncomeGuessSql("transactions")}, ?, ?
-				FROM transactions WHERE ${shownWhere} AND ${askedSql("income", storedIncomeGuessSql("transactions"))}`,
-			)
-			.bind(answer, await householdToday(db), shown, shown),
-		db
-			.prepare(
-				`UPDATE transactions SET ${PERSON_INCOME_SET_SQL} WHERE ${shownWhere}`,
-			)
-			.bind(answer === "yes" ? 1 : 0, who, shown, shown),
-		payAnswerStatement(db, merchant.key, { [answer]: deposits }),
-	]);
-
-	return changed?.meta.changes ?? 0;
+	return savePayAnswer(db, {
+		merchantKey: merchant.key,
+		deposits,
+		answer,
+		today: await householdToday(db),
+		who,
+		shownJson,
+	});
 }
 
 /**
@@ -356,111 +322,6 @@ function savingsLedger(
 }
 
 /**
- * True when a budget applies to the category row `alias` names in `month`: one set from that month or an earlier one, since
- * a budget takes effect from its month on. `month` is code (YYYY-MM), checked here.
- */
-export function budgetAppliesSql(alias: string, month: string): string {
-	if (!isRealMonth(month)) throw new Error(`not a month: ${month}`);
-
-	return `EXISTS (SELECT 1 FROM budget_amounts b WHERE b.category_id = ${alias}.id AND b.effective_month <= '${month}')`;
-}
-
-/**
- * True when the category row `alias` names is still asked by the budgets step: active, with no budget that applies this
- * month, and no answer in first_tally. The step's read, the budgets stroke's guard and every answer's write all check this
- * one predicate, so they can't drift. `month` is code (YYYY-MM), checked here.
- */
-export function budgetAskedSql(alias: string, month: string): string {
-	return `${alias}.archived = 0
-		AND NOT ${budgetAppliesSql(alias, month)}
-		AND NOT EXISTS (SELECT 1 FROM household_settings h WHERE h.key = 'first_tally' AND json_type(h.value, '$.budgets."' || ${alias}.id || '"') IS NOT NULL)`;
-}
-
-/**
- * The live half of the pay and budget questions' guards, as SQL: no pay question is left (NO_PAY_LEFT_SQL, read when the
- * write runs, since a deposit can arrive after the strokes were drawn), and no category is left to ask (budgetAskedSql).
- * The budgets stroke's guard and the savings answer's guard both check it, so they can't drift apart. `month` is code (YYYY-MM).
- */
-function noPayOrBudgetLeftSql(month: string): string {
-	return `${NO_PAY_LEFT_SQL} AND NOT EXISTS (SELECT 1 FROM categories c WHERE ${budgetAskedSql("c", month)})`;
-}
-
-/**
- * The guard of the budgets stroke, as SQL: the pay and bills strokes are drawn, and no pay or budget question is left
- * (noPayOrBudgetLeftSql), so the stroke can't be drawn while a question is still asked. Pay is checked too, so budgets is
- * the last of the three questions drawn, and its write is the one that takes the re-ask marker away (strokeStatement).
- */
-export function budgetsStrokeGuard(month: string): string {
-	return `EXISTS (SELECT 1 FROM household_settings h WHERE h.key = 'first_tally' AND json_type(h.value, '$.strokes.pay') IS NOT NULL AND json_type(h.value, '$.strokes.bills') IS NOT NULL)
-		AND ${noPayOrBudgetLeftSql(month)}
-		AND (EXISTS (SELECT 1 FROM household_settings h WHERE h.key = 'first_tally' AND json_type(h.value, '$.savings') IS NOT NULL) OR ${currentGoalSql(month)} IS NOT NULL)`;
-}
-
-/**
- * The record's side of the savings question, as SQL on the record's JSON (decision 135, #721): pay and bills are drawn,
- * budgets isn't, and no savings answer is kept yet. Each savings write checks it, with noPayOrBudgetLeftSql.
- */
-const SAVINGS_RECORD_SQL = `json_type(value, '$.strokes.pay') IS NOT NULL AND json_type(value, '$.strokes.bills') IS NOT NULL
-	AND json_type(value, '$.strokes.budgets') IS NULL AND json_type(value, '$.savings') IS NULL`;
-
-/**
- * The savings question is open: its record side (SAVINGS_RECORD_SQL), and no pay or budget question is left
- * (noPayOrBudgetLeftSql). A pay deposit that arrives after the page's read is caught here, in the write's own statement.
- */
-function savingsOpenSql(month: string): string {
-	return `${SAVINGS_RECORD_SQL} AND ${noPayOrBudgetLeftSql(month)}`;
-}
-
-/**
- * True while the record has no savings answer and its budgets stroke isn't drawn. The savings route reads this before its
- * writes, and only the writes check the pay and category questions, so a category added since the page drew gets its own
- * words, and an answer already kept gets the page as it is now.
- */
-export async function savingsOpen(db: D1Database): Promise<boolean> {
-	const row = await db
-		.prepare(
-			`SELECT EXISTS (SELECT 1 FROM household_settings WHERE key = 'first_tally' AND ${SAVINGS_RECORD_SQL}) AS open`,
-		)
-		.first<{ open: number }>();
-
-	return row?.open === 1;
-}
-
-/**
- * The record's copy of a current goal above $0 (decision 135, #721): the goal's cents become `savings` while the question is
- * open. With no goal above $0 it writes nothing, so the question still asks. It runs before the budgets stroke, in the same
- * batch wherever the stroke is drawn on a goal, so the stroke's guard sees the answer.
- */
-export function savingsCopyStatement(
-	db: D1Database,
-	month: string,
-): D1PreparedStatement {
-	return db.prepare(
-		`UPDATE household_settings SET value = json_set(value, '$.savings', ${currentGoalSql(month)})
-		WHERE key = 'first_tally' AND ${savingsOpenSql(month)} AND ${currentGoalSql(month)} IS NOT NULL`,
-	);
-}
-
-/**
- * The record's write of the savings answer (decision 135, #721): Save it's cents, or "skipped" for Not now, as `savings`,
- * while the question is open. COALESCE keeps a goal above $0 that Home set since the page drew in its place, so the record
- * always holds the goal the table holds. It is the first write of the answer's batch: the goal's write checks that it
- * landed (changes()), so a stale answer writes no goal.
- */
-export function savingsAnswerStatement(
-	db: D1Database,
-	month: string,
-	answer: number | "skipped",
-): D1PreparedStatement {
-	return db
-		.prepare(
-			`UPDATE household_settings SET value = json_set(value, '$.savings', COALESCE(${currentGoalSql(month)}, ?1))
-			WHERE key = 'first_tally' AND ${savingsOpenSql(month)}`,
-		)
-		.bind(answer);
-}
-
-/**
  * Spent per category per month over the given months, in one read: each row is a category (null for spending with no
  * category), a month, and its counted cents. Counted spending is what Home's budget rows count (spec §6), so a refund
  * counts in its purchase's month, as Home does.
@@ -474,17 +335,7 @@ async function monthlySpent(
 
 	if (first === undefined || last === undefined) return [];
 
-	const { results } = await db
-		.prepare(
-			`SELECT ${countedCategorySql()} AS categoryId, ${countedMonthSql()} AS month, SUM(t.amount_cents) AS cents
-			FROM transactions t ${COUNTED_JOINS}
-			WHERE ${COUNTED_SPENDING} AND ${countedMonthSql()} BETWEEN ?1 AND ?2
-			GROUP BY categoryId, month`,
-		)
-		.bind(first, last)
-		.all<{ categoryId: number | null; month: string; cents: number }>();
-
-	return results;
+	return readMonthlySpent(db, first, last);
 }
 
 /**
@@ -500,12 +351,7 @@ async function nothingAskedReason(
 ): Promise<NothingAsked | null> {
 	if (Object.keys(record?.budgets ?? {}).length > 0) return null;
 
-	const counts = await db
-		.prepare(
-			`SELECT COUNT(*) AS active, COALESCE(SUM(CASE WHEN ${budgetAppliesSql("c", month)} THEN 1 ELSE 0 END), 0) AS budgeted
-			FROM categories c WHERE c.archived = 0`,
-		)
-		.first<{ active: number; budgeted: number }>();
+	const counts = await readNothingAskedCounts(db, month);
 
 	if (!counts) return null;
 
@@ -533,12 +379,7 @@ async function budgetsStep(
 
 	if (record?.strokes.budgets !== undefined) return { done: true };
 
-	const { results: categories } = await db
-		.prepare(
-			`SELECT c.id AS id, c.name AS name, c.icon AS icon, c.color AS color FROM categories c WHERE ${budgetAskedSql("c", month)}
-			ORDER BY c.sort_order, c.id`,
-		)
-		.all<{ id: number; name: string; icon: string; color: string }>();
+	const categories = await readBudgetsAskedCategories(db, month);
 
 	if (categories.length === 0)
 		return {
@@ -551,11 +392,7 @@ async function budgetsStep(
 			nothingAsked: await nothingAskedReason(db, month, record),
 		};
 
-	const first = await db
-		.prepare(HISTORY_FIRST_SQL)
-		.first<{ first: string | null }>();
-
-	const firstDate = first?.first ?? null;
+	const firstDate = await readHistoryFirstDate(db);
 	const months = fullMonths(firstDate, today);
 	const spent = new Map<string, number>();
 
@@ -604,63 +441,9 @@ async function budgetsStep(
 }
 
 /**
- * A budget answer's write, for its batch: the budget from this month on, written only while its category is still asked
- * (budgetAskedSql). A suggested amount (a Yes, or a keep all's) is written only while it is still the amount the page
- * showed, and the window it was read from is unchanged: the history's first date is still `firstDate` (HISTORY_FIRST_SQL,
- * bound from the read), and the category's counted spending over the months the read used (`first` to `last`, bound from
- * the read, not recomputed) must round up to it, ceil(total / (n * 1000)) * 1000 = shown. That is, with total > 0,
- * (shown - 1000) * n < total <= shown * n, in integers, with n the month count as an integer literal (no division). The
- * spending is the one monthlySpent counts. The write's own changes say whether it landed.
- */
-function budgetWriteStatement(
-	db: D1Database,
-	ask: BudgetAsk,
-	answer: Extract<BudgetAnswer, { cents: number }>,
-	month: string,
-	firstDate: string | null,
-): D1PreparedStatement {
-	const asked = `EXISTS (SELECT 1 FROM categories c WHERE c.id = ?1 AND ${budgetAskedSql("c", month)})`;
-
-	const upsert =
-		"ON CONFLICT (category_id, effective_month) DO UPDATE SET amount_cents = excluded.amount_cents";
-
-	if (answer.kind === "another")
-		return db
-			.prepare(
-				`INSERT INTO budget_amounts (category_id, effective_month, amount_cents) SELECT ?1, ?2, ?3 WHERE ${asked}
-			${upsert}`,
-			)
-			.bind(ask.id, month, answer.cents);
-	const n = Math.trunc(ask.months.length);
-
-	const total = `SELECT COALESCE(SUM(t.amount_cents), 0) AS total FROM transactions t ${COUNTED_JOINS}
-		WHERE ${COUNTED_SPENDING} AND ${countedCategorySql()} = ?1 AND ${countedMonthSql()} BETWEEN ?4 AND ?5`;
-
-	return db
-		.prepare(
-			`INSERT INTO budget_amounts (category_id, effective_month, amount_cents) SELECT ?1, ?2, ?3 WHERE ${asked}
-			AND (${HISTORY_FIRST_SQL}) IS ?6
-			AND EXISTS (SELECT 1 FROM (${total}) s WHERE s.total > 0 AND (?3 - 1000) * ${n} < s.total AND s.total <= ?3 * ${n})
-			${upsert}`,
-		)
-		.bind(
-			ask.id,
-			month,
-			answer.cents,
-			ask.months[0]?.month ?? "",
-			ask.months[ask.months.length - 1]?.month ?? "",
-			firstDate,
-		);
-}
-
-/**
  * Writes budget answers in one batch (spec §8.8). Each answer is checked where it is written, against what is still asked
  * (budgetWriteStatement, keepBudgetStatement), so a Home budget, a sync or a competing answer since the page drew changes
- * nothing it would overwrite. A set amount is its budget, then its record, which lands only when the budget did
- * (`changes() > 0`); a skip is its record alone, guarded by the same predicate. Then the budgets stroke, under its guard,
- * so the stroke is drawn in the same write as the last answer, and never before it. `firstDate` is the history's first date
- * the step's read used (BudgetsStep.firstDate), which a suggested answer's write checks. Returns the ids of the categories
- * whose answer landed.
+ * nothing it would overwrite. Returns the ids of the categories whose answer landed.
  */
 export async function keepBudgetAnswers(
 	db: D1Database,
@@ -668,52 +451,7 @@ export async function keepBudgetAnswers(
 	firstDate: string | null,
 	answers: { ask: BudgetAsk; answer: BudgetAnswer }[],
 ): Promise<number[]> {
-	const month = today.slice(0, 7);
-	const statements: D1PreparedStatement[] = [];
-	// Each answer's landing: the index of the statement whose changes say whether the answer landed.
-	const landings: { id: number; at: number }[] = [];
-
-	for (const { ask, answer } of answers) {
-		landings.push({ id: ask.id, at: statements.length });
-
-		if (answer.cents === null) {
-			statements.push(
-				keepBudgetStatement(
-					db,
-					ask.id,
-					answer,
-					`EXISTS (SELECT 1 FROM categories c WHERE c.id = ?2 AND ${budgetAskedSql("c", month)})`,
-				),
-			);
-		} else {
-			statements.push(
-				budgetWriteStatement(db, ask, answer, month, firstDate),
-				keepBudgetStatement(db, ask.id, answer, "changes() > 0"),
-			);
-		}
-	}
-
-	// A current goal above $0 answers the savings question (decision 135): it is copied before the stroke, so its guard sees it.
-	statements.push(
-		savingsCopyStatement(db, month),
-		strokeStatement(db, "budgets", today, budgetsStrokeGuard(month)),
-	);
-	const results = await db.batch(statements);
-
-	return landings.flatMap(({ at, id }) =>
-		(results[at]?.meta.changes ?? 0) > 0 ? [id] : [],
-	);
-}
-
-/** The active bills' names, which a found charge can't share (spec §8.5). */
-async function activeBillNames(db: D1Database): Promise<string[]> {
-	const results = await drizzle(db)
-		.select({ name: bills.name })
-		.from(bills)
-		.where(eq(bills.active, 1))
-		.all();
-
-	return results.map((row) => row.name);
+	return saveBudgetAnswersBatch(db, today, firstDate, answers);
 }
 
 /**
@@ -727,7 +465,7 @@ async function payAndBills(db: D1Database, today: string) {
 		pay.length === 0
 			? splitKeepable(
 					await loadBillSuggestions(db, today),
-					await activeBillNames(db),
+					await readActiveBillNames(db),
 				)
 			: { keep: [], waiting: [] };
 
@@ -805,13 +543,7 @@ export async function settleAndLoad(
 	// The budgets stroke waits for the bills stroke (budgetsStrokeGuard), and is drawn when no budget question is left and the
 	// savings question is answered, or a goal above $0 answers it. The goal's copy and the stroke are one batch, so the
 	// stroke's guard reads the copy and no other write lands between them (decision 135).
-	if (done) {
-		const month = today.slice(0, 7);
-		await db.batch([
-			savingsCopyStatement(db, month),
-			strokeStatement(db, "budgets", today, budgetsStrokeGuard(month)),
-		]);
-	}
+	if (done) await settleBudgetsStroke(db, today, today.slice(0, 7));
 
 	const record = await readFirstTally(db);
 	const payLines = await payLedger(db, record?.pay);
@@ -854,35 +586,7 @@ export async function keepBills(
 	today: string,
 	keep: BillSuggestion[],
 ): Promise<{ kept: number; cents: number }> {
-	const statements = keep.flatMap((suggestion) => {
-		const [bill, amounts] = insertBillStatements(
-			db,
-			{
-				name: suggestion.displayName,
-				amountCents: suggestion.amountCents,
-				dueDay: suggestion.dueDay,
-				frequency: "monthly",
-				anchorMonth: null,
-				// SAFETY: keepBills gets its charges from splitKeepable's `keep`, which holds only charges with a category.
-				categoryId: suggestion.categoryId as number,
-				merchantRawName: suggestion.rawName,
-			},
-			today,
-		);
-
-		return [bill, keptBillStatement(db, suggestion.amountCents), amounts];
-	});
-
-	// D1 refuses an empty batch, and a Keep with nothing to keep still links what is already paid.
-	const results = statements.length > 0 ? await db.batch(statements) : [];
-
-	// Each charge's bill is the first of its three statements; a name another bill already has adds nothing.
-	const added = keep.filter(
-		(_suggestion, index) => (results[index * 3]?.meta.changes ?? 0) > 0,
-	);
-
-	const kept = added.length;
-	const cents = added.reduce((sum, bill) => sum + bill.amountCents, 0);
+	const { kept, cents } = await saveKeptBillsBatch(db, today, keep);
 
 	await matchBillPayments(db, today);
 

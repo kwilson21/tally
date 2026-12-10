@@ -5,20 +5,20 @@
 
 import { askJev } from "../ai/categorize";
 import { householdTimeZone, todayIn } from "../dates";
-import { readAiSwitches, STILL_ON_SQL, stillOnKeys } from "../db/ai-switches";
+import { readAiSwitches } from "../db/ai-switches";
 import {
 	dropReservedJevCallsStatement,
 	giveBackReservedJevCallsStatement,
 	reservedKeyFor,
 } from "../db/jev-calls";
+import { commitPrivacyReask, reaskMarkStatement } from "../db/lookup-saves";
 import {
 	releaseSortingTurn,
 	releaseSortingTurnStatement,
 	takeSortingTurn,
 	takeSortingTurnStatement,
-	turnHeldSql,
 } from "../db/sorting-turn";
-import { type JevSeen, jevInputOf, seenSaveGuard } from "../db/transactions";
+import { type JevSeen, jevInputOf } from "../db/transactions";
 import {
 	ASK_BUDGET_MS,
 	type AskResult,
@@ -37,6 +37,8 @@ import {
 } from "./eligibility";
 import { lookupAsks } from "./gate";
 import { clearsForLookup, inputMark } from "./input-mark";
+
+export { reaskMarkStatement };
 
 /** Rows asked in one run at most (#1113). */
 export const REASK_LIMIT = 10;
@@ -217,36 +219,6 @@ export async function askReaskRow(
 }
 
 /**
- * One row's lookup_cleared save (#1113). It lands only while the row still reads as Jev was told (seenSaveGuard), the
- * sorting turn is held, and the lookup, categories and income switches are on. Nothing else in the row changes.
- */
-export function reaskMarkStatement(
-	db: D1Database,
-	row: { id: number; inputMark: string; seen: JevSeen },
-	cleared: boolean,
-	turnId: string,
-): D1PreparedStatement {
-	const guard = seenSaveGuard(row.seen);
-
-	return db
-		.prepare(
-			`INSERT INTO lookup_cleared (transaction_id, input_mark, cleared)
-			SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM transactions WHERE transactions.id = ? AND ${guard.sql})
-				AND ${STILL_ON_SQL} AND ${turnHeldSql()}
-			ON CONFLICT(transaction_id) DO UPDATE SET input_mark = excluded.input_mark, cleared = excluded.cleared`,
-		)
-		.bind(
-			row.id,
-			row.inputMark,
-			cleared ? 1 : 0,
-			row.id,
-			...guard.binds,
-			stillOnKeys({ lookupStores: true, categories: true, income: true }),
-			turnId,
-		);
-}
-
-/**
  * The save, one batch (#1113): the turn is taken back while the record exists, each asked row's mark is written, what was
  * reserved and not asked goes back, the record is dropped, and the turn is released last. As writeGroup does, a release that
  * changed nothing throws while the record still exists (another run holds the turn), and otherwise finishes.
@@ -300,16 +272,7 @@ export async function writeReask(
 		releaseSortingTurnStatement(db, plan.turnId),
 	);
 
-	const saved = await db.batch(statements);
-
-	if ((saved.at(-1)?.meta.changes ?? 0) === 0) {
-		const record = await db
-			.prepare("SELECT key FROM household_settings WHERE key = ?")
-			.bind(reservedKey)
-			.first();
-
-		if (record) throw new Error("sorting turn taken");
-	}
+	await commitPrivacyReask(db, statements, reservedKey);
 
 	return { asked };
 }

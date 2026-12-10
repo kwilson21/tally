@@ -1,13 +1,18 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/d1";
 import { z } from "zod";
 import { daysBefore, householdTimeZone, todayIn } from "../dates";
-import { readBankSignInEmails } from "../db/reconnect";
-import { householdMembers, plaidItems } from "../db/schema";
+import {
+	claimReconnectEmail,
+	readBankSignInEmails,
+	reconnectRecipients,
+	releaseReconnectEmailClaim,
+	staleBanksForReconnect,
+} from "../db/reconnect";
 import { parseStoredWith } from "../db/stored-shape";
 import type { Json } from "../json";
 import { type DeliveryEnv, deliver, logDeliveries } from "./deliver";
 import { renderReconnectEmail } from "./email";
+
+export { reconnectRecipients };
 
 const REMINDER_DAYS = 3;
 
@@ -49,25 +54,6 @@ export function accountsOf(text: string | null) {
 	}
 }
 
-/** The members a reminder can go to: not removed, and seen in the last 90 days. Shaped as D1's result, for its callers. */
-export async function reconnectRecipients(
-	db: D1Database,
-): Promise<{ results: { email: string }[] }> {
-	const results = await drizzle(db)
-		.select({ email: householdMembers.email })
-		.from(householdMembers)
-		.where(
-			and(
-				isNull(householdMembers.removedAt),
-				sql`${householdMembers.lastSeenAt} >= datetime('now', '-90 days')`,
-			),
-		)
-		.orderBy(householdMembers.email)
-		.all();
-
-	return { results };
-}
-
 export async function runReconnectReminders(
 	env: ReminderEnv,
 	fetchImpl: typeof fetch = fetch,
@@ -80,20 +66,7 @@ export async function runReconnectReminders(
 	const today = todayIn(zone, now);
 	const cutoff = daysBefore(today, REMINDER_DAYS);
 
-	// Stays raw SQL: a json_group_array over a correlated subquery with literal json_object keys reads plainer as SQL (decision 179).
-	const result =
-		await env.DB.prepare(`SELECT p.id, p.institution_name, p.last_synced_at, p.reconnect_emailed_at,
-		(SELECT json_group_array(json_object('name', a.name, 'mask', a.mask)) FROM accounts a WHERE a.plaid_item_id = p.id) AS accounts
-		FROM plaid_items p WHERE p.status = 'needs_attention' AND p.disconnected_at IS NULL
-		ORDER BY p.id`).all<{
-			id: number;
-			institution_name: string;
-			last_synced_at: string | null;
-			reconnect_emailed_at: string | null;
-			accounts: string;
-		}>();
-
-	const banks = result.results.filter(
+	const banks = (await staleBanksForReconnect(env.DB)).filter(
 		(bank) =>
 			bank.reconnect_emailed_at === null ||
 			todayIn(
@@ -152,21 +125,13 @@ export async function runReconnectReminders(
 		const claimedAt = now.toISOString().replace("T", " ").slice(0, 19);
 
 		// A partial delivery keeps the claim; a failed recipient waits for the next three-day pass.
-		const claim = await drizzle(env.DB)
-			.update(plaidItems)
-			.set({ reconnectEmailedAt: claimedAt })
-			.where(
-				and(
-					eq(plaidItems.id, bank.id),
-					// IS, not =: a bank never emailed (null) must match too.
-					sql`${plaidItems.reconnectEmailedAt} IS ${bank.reconnect_emailed_at}`,
-					eq(plaidItems.status, "needs_attention"),
-					isNull(plaidItems.disconnectedAt),
-				),
-			)
-			.run();
+		const claimed = await claimReconnectEmail(env.DB, {
+			bankId: bank.id,
+			previousEmailedAt: bank.reconnect_emailed_at,
+			claimedAt,
+		});
 
-		if (!claim.meta.changes) continue;
+		if (!claimed) continue;
 
 		const input = {
 			bank: bank.institution_name,
@@ -200,18 +165,11 @@ export async function runReconnectReminders(
 		}
 
 		if (!sent)
-			await drizzle(env.DB)
-				.update(plaidItems)
-				.set({ reconnectEmailedAt: bank.reconnect_emailed_at })
-				.where(
-					and(
-						eq(plaidItems.id, bank.id),
-						eq(plaidItems.reconnectEmailedAt, claimedAt),
-						eq(plaidItems.status, "needs_attention"),
-						isNull(plaidItems.disconnectedAt),
-					),
-				)
-				.run();
+			await releaseReconnectEmailClaim(env.DB, {
+				bankId: bank.id,
+				claimedAt,
+				restoreEmailedAt: bank.reconnect_emailed_at,
+			});
 	}
 
 	logDeliveries("reconnect reminders", sentCount, failedCount, failureKinds);

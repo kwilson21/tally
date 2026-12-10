@@ -12,6 +12,7 @@ import {
 	storeLookupState,
 } from "../machines/store-lookup";
 import { STILL_ON_SQL, stillOnKeys } from "./ai-switches";
+import { lineStandsSql } from "./line-stands";
 import {
 	dropOldLookupCallsStatement,
 	lookupCallsKey,
@@ -358,4 +359,57 @@ export function letGoStatement(
 			)
 			.bind(text, token)
 	);
+}
+
+/** Pending lookup texts, read via Drizzle ORM. */
+export async function pendingLookupTexts(db: D1Database): Promise<string[]> {
+	const rows = await drizzle(db)
+		.select({ text: merchantLookups.lookupText })
+		.from(merchantLookups)
+		.where(eq(merchantLookups.status, "pending"))
+		.all();
+
+	return rows.map((row) => row.text);
+}
+
+/** Merchant keys among `rawNames` whose lookup text has a standing line. */
+export async function linedMerchantKeys(
+	db: D1Database,
+	rawNames: string[],
+): Promise<{ rawName: string; text: string }[]> {
+	// Stays raw: uses json_each and lineStandsSql.
+	const { results } = await db
+		.prepare(
+			`SELECT k.merchant_key AS rawName, k.lookup_text AS text FROM merchant_lookup_texts k
+			 WHERE k.merchant_key IN (SELECT value FROM json_each(?)) AND ${lineStandsSql("k.lookup_text")}`,
+		)
+		.bind(JSON.stringify(rawNames))
+		.all<{ rawName: string; text: string }>();
+
+	return results;
+}
+
+/** Reads the standing line for `text` right before a name call, or null if it no longer stands. */
+export async function readStandingLine(
+	db: D1Database,
+	text: string,
+): Promise<string | null> {
+	// Stays raw: uses lineStandsSql and STILL_ON_SQL.
+	const row = await db
+		.prepare(
+			`SELECT ml.line AS line FROM merchant_lookups ml WHERE ml.lookup_text = ?
+			 AND ${lineStandsSql("ml.lookup_text")} AND ${STILL_ON_SQL}`,
+		)
+		.bind(text, SWITCHES_ON)
+		.first<{ line: string | null }>();
+
+	return row?.line ?? null;
+}
+
+/** Runs a prepared store-lookup batch atomically. */
+export async function executeLookupBatch(
+	db: D1Database,
+	statements: D1PreparedStatement[],
+): Promise<D1Result[]> {
+	return statements.length > 0 ? db.batch(statements) : [];
 }

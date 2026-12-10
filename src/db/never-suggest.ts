@@ -1,7 +1,7 @@
 // "Never suggest" rules (spec §5, §7, §8.6, decision 101): the lines a person said Yes to, so Tally stops
 // making that suggestion for that store. Only a Yes writes one; nothing else in the app does. A rule only
 // hides the suggestion below the threshold: a guess Tally is sure of still applies (decision 101).
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { tidyName } from "../transactions/tidy-name";
 import { merchantKeySql } from "./merchant-key";
@@ -35,11 +35,6 @@ type Row = {
 	decidedOn: string;
 };
 
-const RULE_SELECT = `SELECT r.id, r.merchant_key AS merchantKey, m.display_name AS displayName, r.kind,
-	r.decided_on AS decidedOn
-	FROM never_suggest_rules r
-	LEFT JOIN merchants m ON m.raw_name = r.merchant_key`;
-
 const toRule = (row: Row): NeverSuggestRule => ({
 	id: row.id,
 	merchantKey: row.merchantKey,
@@ -57,16 +52,23 @@ const toRule = (row: Row): NeverSuggestRule => ({
 export async function neverSuggestRules(
 	db: D1Database,
 ): Promise<NeverSuggestRule[]> {
-	// stays SQL: a NOT EXISTS over transactions joined to the rules, decision 179.
-	const { results } = await db
-		.prepare(
-			`${RULE_SELECT}
-			WHERE NOT EXISTS (SELECT 1 FROM transactions t
-				JOIN never_suggest_rules s ON s.merchant_key = t.merchant_name AND s.kind = r.kind
-				WHERE t.raw_name = r.merchant_key AND NULLIF(t.merchant_name, '') IS NOT NULL AND t.merchant_name != r.merchant_key)
-			ORDER BY r.decided_on DESC, r.id DESC`,
+	const results = await drizzle(db)
+		.select({
+			id: ruleTable.id,
+			merchantKey: ruleTable.merchantKey,
+			displayName: merchants.displayName,
+			kind: ruleTable.kind,
+			decidedOn: ruleTable.decidedOn,
+		})
+		.from(ruleTable)
+		.leftJoin(merchants, eq(merchants.rawName, ruleTable.merchantKey))
+		.where(
+			sql`NOT EXISTS (SELECT 1 FROM transactions t
+				JOIN never_suggest_rules s ON s.merchant_key = t.merchant_name AND s.kind = ${ruleTable.kind}
+				WHERE t.raw_name = ${ruleTable.merchantKey} AND NULLIF(t.merchant_name, '') IS NOT NULL AND t.merchant_name != ${ruleTable.merchantKey})`,
 		)
-		.all<Row>();
+		.orderBy(desc(ruleTable.decidedOn), desc(ruleTable.id))
+		.all();
 
 	return results.map(toRule);
 }

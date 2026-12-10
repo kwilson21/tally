@@ -3,10 +3,14 @@ import { addressOf } from "../address";
 import { householdToday } from "../dates";
 import { accountsByBank, appleCardAccount } from "../db/accounts";
 import { suggestionQueue } from "../db/suggestions-queue";
-import { Colophon, ContentsList, contentsPlaces } from "../views/contents-list";
-import { KeysDetails } from "../views/keys";
-import { Layout } from "../views/layout";
-import { type NavKey, SIDEBAR_ITEMS } from "../views/nav";
+import {
+	Colophon,
+	ContentsList,
+	contentsPlaces,
+} from "../views/layout/contents-list";
+import { KeysDetails } from "../views/layout/keys";
+import { Layout } from "../views/layout/layout";
+import { type NavKey, SIDEBAR_ITEMS } from "../views/layout/nav";
 
 // Every nav destination resolves inside the shell. A feature's own route replaces its placeholder when it ships.
 export const destinations = new Hono<{

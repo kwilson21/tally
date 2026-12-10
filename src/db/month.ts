@@ -8,6 +8,7 @@ import {
 	FOLLOWS_PURCHASE,
 	INCLUDED,
 } from "./counted-month";
+import { NEEDS_CATEGORY } from "./transactions";
 
 const COUNTED_MONTH = countedMonthSql();
 const COUNTED_CATEGORY = countedCategorySql();
@@ -201,4 +202,20 @@ export async function firstCountedMonth(
 		.first<{ month: string | null }>();
 
 	return row?.month ?? null;
+}
+
+/** How many counted transactions in `month` still need a category, as Home's band counts them. */
+export async function monthNeedsCategoryCount(
+	db: D1Database,
+	month: string,
+): Promise<number> {
+	// Stays raw: uses COUNTED_JOINS, countedMonthSql(), and NEEDS_CATEGORY SQL fragments.
+	const row = await db
+		.prepare(
+			`SELECT COUNT(*) AS n FROM transactions t ${COUNTED_JOINS} WHERE ${COUNTED_MONTH} = ? AND ${NEEDS_CATEGORY}`,
+		)
+		.bind(month)
+		.first<{ n: number }>();
+
+	return row?.n ?? 0;
 }

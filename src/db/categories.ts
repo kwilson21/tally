@@ -1,5 +1,5 @@
 // The household's categories, as Settings shows and changes them (spec §5, §7, §8). Budgets: db/budgets.ts.
-import { asc, count, sql } from "drizzle-orm";
+import { and, asc, count, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { budgetForMonth } from "../budget";
 import {
@@ -165,17 +165,18 @@ export async function unmakeCategory(
 	db: D1Database,
 	id: number,
 ): Promise<void> {
-	// stays SQL: six NOT EXISTS subqueries over several tables in one DELETE (decision 179).
-	await db
-		.prepare(
-			`DELETE FROM categories WHERE id = ?1
-				AND NOT EXISTS (SELECT 1 FROM transactions WHERE category_id = ?1 OR jev_category_id = ?1 OR jev_also_category_id = ?1)
-				AND NOT EXISTS (SELECT 1 FROM merchants WHERE default_category_id = ?1)
-				AND NOT EXISTS (SELECT 1 FROM bills WHERE category_id = ?1)
-				AND NOT EXISTS (SELECT 1 FROM budget_amounts WHERE category_id = ?1)
-				AND NOT EXISTS (SELECT 1 FROM bank_text_rules WHERE category_id = ?1)
-				AND NOT EXISTS (SELECT 1 FROM category_archive_periods WHERE category_id = ?1)`,
+	await drizzle(db)
+		.delete(categories)
+		.where(
+			and(
+				eq(categories.id, id),
+				sql`NOT EXISTS (SELECT 1 FROM transactions WHERE category_id = ${id} OR jev_category_id = ${id} OR jev_also_category_id = ${id})`,
+				sql`NOT EXISTS (SELECT 1 FROM merchants WHERE default_category_id = ${id})`,
+				sql`NOT EXISTS (SELECT 1 FROM bills WHERE category_id = ${id})`,
+				sql`NOT EXISTS (SELECT 1 FROM budget_amounts WHERE category_id = ${id})`,
+				sql`NOT EXISTS (SELECT 1 FROM bank_text_rules WHERE category_id = ${id})`,
+				sql`NOT EXISTS (SELECT 1 FROM category_archive_periods WHERE category_id = ${id})`,
+			),
 		)
-		.bind(id)
 		.run();
 }

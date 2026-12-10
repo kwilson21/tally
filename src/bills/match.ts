@@ -2,12 +2,7 @@ import { eq, min } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { dateOfDayNumber, dayNumber, householdToday } from "../dates";
 import { amountRowsByBill } from "../db/bill-amounts";
-import {
-	paysBillGroupSql,
-	paysPlanGroupSql,
-	paysPlanSql,
-} from "../db/counted-month";
-import { isMerchantTextSql, merchantTextArgs } from "../db/merchant-key";
+import { insertAutoMatchedPayments, loadMatchCandidates } from "../db/bills";
 import { billPayments, bills as billsTable, transactions } from "../db/schema";
 import { type AmountRow, amountForMonth } from "./amount";
 import {
@@ -39,18 +34,7 @@ async function candidatesBetween(
 	start: string,
 	finish: string,
 ): Promise<MatchCandidate[]> {
-	const { results } = await db
-		.prepare(
-			`SELECT t.id,t.date,t.amount_cents AS amountCents FROM transactions t
-				 WHERE ${isMerchantTextSql("t")} AND t.is_split=0 AND t.flag_income=0
-				 AND NOT (t.excluded=1 AND COALESCE(t.excluded_source,'')='user') AND t.date BETWEEN ? AND ?
-				 AND NOT ${paysBillGroupSql("t")}
-				 AND NOT ${paysPlanSql("t")}`,
-		)
-		.bind(...merchantTextArgs(bill), start, finish)
-		.all<MatchCandidate>();
-
-	return results;
+	return loadMatchCandidates(db, bill, start, finish);
 }
 
 /** Spec §6.1 rule 2: a payment within the tolerance (BILL_AMOUNT_TOLERANCE_PERCENT) of the bill's amount, both ends included. */
@@ -366,29 +350,14 @@ export async function matchBillPayments(
 
 	if (!assignments.length) return 0;
 
-	const result = await db
-		.prepare(
-			// An occurrence with a payment already linked (a part payment, too) takes no more from the matcher. The unique
-			// index on one bill and period is gone (migration 0050), so this check is what keeps two runs from linking twice.
-			// A payment a plan takes after the read above, on the payment or any of its parts, is skipped too, so the bill trigger
-			// (migration 0053) never aborts the run. The payment group is the rule the trigger checks (paysPlanGroupSql).
-			`INSERT OR IGNORE INTO bill_payments(bill_id,period,transaction_id,matched_by,status) SELECT json_extract(value,'$.billId'),json_extract(value,'$.period'),json_extract(value,'$.transactionId'),'auto','linked' FROM json_each(?) WHERE EXISTS (SELECT 1 FROM bills ab WHERE ab.id=json_extract(value,'$.billId') AND ab.active=1)
-			 AND NOT EXISTS (SELECT 1 FROM bill_payments l WHERE l.bill_id=json_extract(value,'$.billId') AND l.period=json_extract(value,'$.period') AND l.status='linked')
-			 AND NOT EXISTS (SELECT 1 FROM bill_payments d WHERE d.bill_id=json_extract(value,'$.billId') AND d.period=json_extract(value,'$.period') AND d.transaction_id=json_extract(value,'$.transactionId') AND d.status='dismissed')
-			 AND EXISTS (SELECT 1 FROM transactions pt WHERE pt.id=json_extract(value,'$.transactionId') AND pt.is_split=0 AND pt.flag_income=0 AND NOT (pt.excluded=1 AND COALESCE(pt.excluded_source,'')='user') AND NOT ${paysBillGroupSql("pt")} AND NOT ${paysPlanGroupSql("pt")})`,
-		)
-		.bind(
-			JSON.stringify(
-				assignments.map((pair) => ({
-					billId: pair.bill.id,
-					period: pair.period,
-					transactionId: pair.candidate.id,
-				})),
-			),
-		)
-		.run();
-
-	return result.meta.changes ?? 0;
+	return insertAutoMatchedPayments(
+		db,
+		assignments.map((pair) => ({
+			billId: pair.bill.id,
+			period: pair.period,
+			transactionId: pair.candidate.id,
+		})),
+	);
 }
 
 type Pair = {

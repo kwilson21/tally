@@ -35,20 +35,23 @@ import {
 	storeOffer,
 	storeRowOf,
 } from "../transactions/organize";
-import { Button } from "../views/button";
-import { CategoryIcon } from "../views/category";
-import { Chip } from "../views/chip";
-import { EmptyState } from "../views/empty-state";
-import { Layout } from "../views/layout";
+import { Layout } from "../views/layout/layout";
+import { CategoryIcon } from "../views/settings/category";
+import { RecheckLine } from "../views/suggestions/recheck-line";
+import { OrganizeNewCategoryCard } from "../views/suggestions/suggestion-card";
 import {
 	NEW_CATEGORY_GROUP,
 	NewCategoryChip,
 	NewCategoryName,
-} from "../views/new-category-choice";
-import { RecheckLine } from "../views/recheck-line";
-import { GroupRuleOffer, type GroupRuleOfferValue } from "../views/rule-offer";
-import { OrganizeNewCategoryCard } from "../views/suggestion-card";
-import { TextInput } from "../views/text-input";
+} from "../views/transactions/new-category-choice";
+import {
+	GroupRuleOffer,
+	type GroupRuleOfferValue,
+} from "../views/transactions/rule-offer";
+import { Button } from "../views/ui/button";
+import { Chip } from "../views/ui/chip";
+import { EmptyState } from "../views/ui/empty-state";
+import { TextInput } from "../views/ui/text-input";
 import { CHANGED_SUGGESTION } from "./suggestions";
 
 type App = { Bindings: Env & { JEV_API_KEY?: string } };

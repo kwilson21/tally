@@ -1,7 +1,7 @@
 // The Maybe card's "New category" answer (decision 156): Tally's suggested name, opened in place, becomes an active
 // category with no budget amount, and the card's purchase is filed in it. Naming goes through the one AI path
 // (src/ai/suggest-name.ts), and only when the categories switch is on and an AI binding exists.
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { suggestCategoryName } from "../ai/suggest-name";
 import { cleanBankText } from "../clean-bank-text";
@@ -18,7 +18,7 @@ import { COLORS, categoryNames } from "./categories";
 import { purchaseNamesToAvoid } from "./category-suggestions";
 import { merchantKeySql } from "./merchant-key";
 import { neverSuggestedSql } from "./never-suggest";
-import { maybeNames } from "./schema";
+import { householdSettings, maybeNames } from "./schema";
 
 /** Most on-demand Workers AI category-name calls one household can make in a day. */
 export const MAX_DAILY_CATEGORY_NAME_CALLS = 100;
@@ -193,13 +193,14 @@ export async function suggestedCategoryName(
 
 		const dayKey = `maybe_name_calls_${await householdToday(db)}`;
 
-		const quota = await db
-			.prepare(
-				`INSERT INTO household_settings (key, value) VALUES (?, '1')
-				ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
-				WHERE CAST(value AS INTEGER) < ?`,
-			)
-			.bind(dayKey, dailyCap)
+		const quota = await drizzle(db)
+			.insert(householdSettings)
+			.values({ key: dayKey, value: "1" })
+			.onConflictDoUpdate({
+				target: householdSettings.key,
+				set: { value: sql`CAST(CAST(value AS INTEGER) + 1 AS TEXT)` },
+				setWhere: sql`CAST(value AS INTEGER) < ${dailyCap}`,
+			})
 			.run();
 
 		if ((quota.meta.changes ?? 0) === 0) {

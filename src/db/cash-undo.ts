@@ -1,0 +1,378 @@
+import { and, eq, isNull } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/d1";
+import type { Json } from "../json";
+import { snapshotOf } from "../transactions/cash-undo";
+import { UNDO_MS, undoLeftMs } from "../undo";
+import { canPayPlanSql } from "./planned-expenses";
+import { refundFitsSql } from "./refunded";
+import { cashDeleteHolds } from "./schema";
+
+type Row = { [key: string]: Json };
+
+const jsonColumn = (column: string, alias = "") =>
+	`json_extract(${alias}value, '$."${column}"')`;
+
+/** Save and delete one cash entry from the same D1 snapshot. */
+export async function holdCashDelete(
+	db: D1Database,
+	id: number,
+	displayName: string,
+) {
+	// Stays raw: PRAGMA table_info takes the table name itself, which a bound query cannot.
+	const columns = async (table: string) =>
+		(
+			await db.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>()
+		).results.map(({ name }) => name);
+
+	const [transactionColumns, paymentColumns] = await Promise.all([
+		columns("transactions"),
+		columns("bill_payments"),
+	]);
+
+	const jsonObject = (names: string[], alias = "") =>
+		`json_object(${names.map((name) => `'${name}', ${alias}${name}`).join(",")})`;
+
+	const paymentJson = `json_object(${[
+		...paymentColumns.map((name) => `'${name}', bp.${name}`),
+		"'bill_name', b.name",
+	].join(",")})`;
+
+	const arrayOf = (query: string) =>
+		`COALESCE((SELECT json_group_array(json(row)) FROM (${query})), '[]')`;
+
+	const token = crypto.randomUUID();
+
+	// Stays raw: the insert's json_object and json_group_array strings come from the PRAGMA column lists, and a raw statement cannot share a D1 batch with a builder query.
+	const result = await db.batch([
+		db
+			.prepare(`INSERT INTO cash_delete_holds (token,created_at,display_name,transaction_row,split_rows,payment_rows,refund_rows,plan_rows)
+				SELECT ?, ?, ?, ${jsonObject(transactionColumns)},
+				${arrayOf(`SELECT ${jsonObject(transactionColumns)} AS row FROM transactions WHERE parent_id=? ORDER BY id`)},
+				${arrayOf(`SELECT ${paymentJson} AS row FROM bill_payments bp JOIN bills b ON b.id=bp.bill_id WHERE bp.transaction_id IN (SELECT id FROM transactions WHERE id=? OR parent_id=?) ORDER BY bp.id`)},
+				${arrayOf(`SELECT ${jsonObject(transactionColumns)} AS row FROM transactions WHERE refund_of_id IN (SELECT id FROM transactions WHERE id=? OR parent_id=?) ORDER BY id`)},
+				${arrayOf(`SELECT json_object('id', pe.id, 'transaction_id', pe.transaction_id) AS row FROM planned_expenses pe WHERE pe.transaction_id IN (SELECT id FROM transactions WHERE id=? OR parent_id=?) ORDER BY pe.id`)}
+				FROM transactions WHERE id=? AND parent_id IS NULL AND account_id IN (SELECT id FROM accounts WHERE type='cash')`)
+			.bind(token, Date.now(), displayName, id, id, id, id, id, id, id, id),
+		// Stays raw: the delete batches with the raw insert above, which a builder query cannot join.
+		db
+			.prepare(
+				"DELETE FROM transactions WHERE id=? AND parent_id IS NULL AND account_id IN (SELECT id FROM accounts WHERE type='cash')",
+			)
+			.bind(id),
+	]);
+
+	return result[0]?.meta.changes === 1 ? token : null;
+}
+
+/** The server clock determines how long the client may keep the Undo action visible. */
+export async function cashDeleteUndoExpiresInMs(db: D1Database, token: string) {
+	const hold = await drizzle(db)
+		.select({ createdAt: cashDeleteHolds.createdAt })
+		.from(cashDeleteHolds)
+		.where(
+			and(
+				eq(cashDeleteHolds.token, token),
+				isNull(cashDeleteHolds.restoreMarker),
+			),
+		)
+		.get();
+
+	return hold ? undoLeftMs(hold.createdAt, Date.now()) : 0;
+}
+
+/** Restores once, only while the token is younger than the Undo window (src/undo.ts). */
+export async function restoreCashDelete(db: D1Database, token: string) {
+	const hold = await drizzle(db)
+		.select()
+		.from(cashDeleteHolds)
+		.where(eq(cashDeleteHolds.token, token))
+		.get();
+
+	if (!hold) return null;
+
+	if (hold.restoreMarker !== null)
+		return { alreadyRestored: true as const, name: hold.displayName };
+	const now = Date.now();
+
+	if (hold.createdAt <= now - UNDO_MS || hold.createdAt > now) return null;
+
+	// snapshotOf reads the stored columns under their column names: a column of the wrong shape refuses the restore (#1120).
+	const snapshot = snapshotOf({
+		transaction_row: hold.transactionRow,
+		split_rows: hold.splitRows,
+		payment_rows: hold.paymentRows,
+		refund_rows: hold.refundRows,
+		plan_rows: hold.planRows,
+	});
+
+	if (snapshot === null) return null;
+
+	const transaction = snapshot.transaction;
+	const columns = Object.keys(transaction);
+
+	const links: {
+		row_id: number;
+		partner_id: number;
+		name: string;
+		move_cents: number;
+		only_if_unlinked: boolean;
+	}[] = [];
+
+	const addLink = (row: Row, onlyIfUnlinked = false) => {
+		if (row.refund_of_id === null) return;
+		links.push({
+			row_id: Number(row.id),
+			partner_id: Number(row.refund_of_id),
+			name: String(row.merchant_name ?? row.raw_name),
+			move_cents: row.is_split === 1 ? 0 : Math.abs(Number(row.amount_cents)),
+			only_if_unlinked: onlyIfUnlinked,
+		});
+	};
+
+	addLink(transaction);
+
+	for (const row of snapshot.parts) addLink(row);
+
+	for (const row of snapshot.refunds) addLink(row, true);
+	const marker = crypto.randomUUID();
+
+	try {
+		// Stays raw: a CTE with json_each and a ROW_NUMBER window.
+		const paymentCheck = await db
+			.prepare(
+				`WITH source AS (
+					SELECT value, CAST(json_extract(value, '$.id') AS INTEGER) AS old_id FROM json_each(?)
+				), maximum AS (
+					SELECT MAX((SELECT COALESCE(MAX(id), 0) FROM transactions), COALESCE(MAX(old_id), 0),
+						COALESCE(MAX(CAST(json_extract(value, '$.parent_id') AS INTEGER)), 0),
+						COALESCE(MAX(CAST(json_extract(value, '$.refund_of_id') AS INTEGER)), 0)) AS base
+					FROM source
+				), targets AS (
+					SELECT old_id, maximum.base + ROW_NUMBER() OVER (ORDER BY old_id) AS new_id
+					FROM source CROSS JOIN maximum
+				)
+				SELECT json_extract(payments.value, '$.bill_name') AS name FROM json_each(?) AS payments
+				WHERE json_extract(payments.value, '$.status') = 'linked' AND (
+					NOT EXISTS (SELECT 1 FROM bills WHERE id = CAST(json_extract(payments.value, '$.bill_id') AS INTEGER))
+					OR EXISTS (SELECT 1 FROM bill_payments WHERE transaction_id=COALESCE(
+						(SELECT new_id FROM targets WHERE old_id=CAST(json_extract(payments.value, '$.transaction_id') AS INTEGER)),
+						CAST(json_extract(payments.value, '$.transaction_id') AS INTEGER)) AND status='linked')
+				)`,
+			)
+			.bind(
+				JSON.stringify([transaction, ...snapshot.parts]),
+				JSON.stringify(snapshot.payments),
+			)
+			.all<{ name: string }>();
+
+		const lostLinks = paymentCheck.results.map(({ name }) => `${name} payment`);
+		const personKept = `(${jsonColumn("for_person_id", "mapped.")} IS NULL OR ${jsonColumn("for_person_id", "mapped.")} IN (SELECT id FROM household_people))`;
+
+		const insertTransactions = `WITH source AS (
+				SELECT value, CAST(json_extract(value, '$.id') AS INTEGER) AS old_id FROM json_each(?)
+			), maximum AS (
+				SELECT MAX((SELECT COALESCE(MAX(id), 0) FROM transactions), COALESCE(MAX(old_id), 0),
+					COALESCE(MAX(CAST(json_extract(value, '$.parent_id') AS INTEGER)), 0),
+					COALESCE(MAX(CAST(json_extract(value, '$.refund_of_id') AS INTEGER)), 0)) AS base
+				FROM source
+			), mapped AS (
+				SELECT source.value, source.old_id, maximum.base + ROW_NUMBER() OVER (ORDER BY source.old_id) AS new_id
+				FROM source CROSS JOIN maximum
+			)
+			INSERT INTO transactions (${columns.join(",")})
+			SELECT ${columns
+				.map((column) => {
+					if (column === "id") return "new_id";
+
+					if (column === "parent_id")
+						return "COALESCE((SELECT new_id FROM mapped parent WHERE parent.old_id=CAST(json_extract(mapped.value, '$.parent_id') AS INTEGER)), json_extract(mapped.value, '$.parent_id'))";
+
+					if (column === "for_person_id")
+						return `CASE WHEN ${personKept} THEN ${jsonColumn(column, "mapped.")} END`;
+
+					if (column === "for_person_guessed")
+						return `CASE WHEN ${personKept} THEN ${jsonColumn(column, "mapped.")} ELSE 0 END`;
+
+					return column === "refund_of_id"
+						? "NULL"
+						: jsonColumn(column, "mapped.");
+				})
+				.join(",")}
+			FROM mapped WHERE EXISTS (SELECT 1 FROM cash_delete_holds WHERE token=? AND restore_marker=?)`;
+
+		const paymentColumns = Object.keys(snapshot.payments[0] ?? {}).filter(
+			(key) => key !== "bill_name" && key !== "id",
+		);
+
+		const targets = [transaction, ...snapshot.parts];
+
+		// Stays raw: this batch mixes raw JSON and window statements, which a builder query cannot join in one D1 batch.
+		const writes = [
+			db
+				.prepare(
+					"UPDATE cash_delete_holds SET restore_marker=? WHERE token=? AND restore_marker IS NULL AND created_at>? AND created_at<=?",
+				)
+				.bind(marker, token, now - UNDO_MS, now),
+			db
+				.prepare(insertTransactions)
+				.bind(JSON.stringify(targets), token, marker),
+		];
+
+		if (snapshot.payments.length > 0)
+			writes.push(
+				db
+					.prepare(
+						`WITH targets AS (
+							SELECT CAST(json_extract(value, '$.id') AS INTEGER) AS old_id,
+								(SELECT MAX(id) FROM transactions) - (SELECT COUNT(*) FROM json_each(?)) + ROW_NUMBER() OVER (ORDER BY CAST(json_extract(value, '$.id') AS INTEGER)) AS new_id
+							FROM json_each(?)
+						)
+						INSERT INTO bill_payments (${paymentColumns.join(",")})
+						 SELECT ${paymentColumns
+								.map((column) =>
+									column === "transaction_id"
+										? "COALESCE((SELECT new_id FROM targets WHERE old_id=json_extract(payments.value, '$.transaction_id')), json_extract(payments.value, '$.transaction_id'))"
+										: jsonColumn(column, "payments."),
+								)
+								.join(",")}
+						 FROM json_each(?) AS payments WHERE EXISTS (SELECT 1 FROM bills WHERE id = CAST(json_extract(payments.value, '$.bill_id') AS INTEGER))
+						 AND (json_extract(value, '$.status') != 'linked' OR NOT EXISTS (SELECT 1 FROM bill_payments WHERE transaction_id=COALESCE(
+							(SELECT new_id FROM targets WHERE old_id=json_extract(payments.value, '$.transaction_id')),
+							json_extract(payments.value, '$.transaction_id')) AND status='linked'))
+						 AND EXISTS (SELECT 1 FROM cash_delete_holds WHERE token=? AND restore_marker=?)`,
+					)
+					.bind(
+						JSON.stringify(targets),
+						JSON.stringify(targets),
+						JSON.stringify(snapshot.payments),
+						token,
+						marker,
+					),
+			);
+		writes.push(
+			db
+				// Stays raw: a CTE with json_each and a ROW_NUMBER window, batched with the raw writes.
+				.prepare(`WITH targets AS (
+						SELECT CAST(json_extract(value, '$.id') AS INTEGER) AS old_id,
+							(SELECT MAX(id) FROM transactions) - (SELECT COUNT(*) FROM json_each(?)) + ROW_NUMBER() OVER (ORDER BY CAST(json_extract(value, '$.id') AS INTEGER)) AS new_id
+						FROM json_each(?)
+					), links AS (SELECT value FROM json_each(?)),
+					candidate AS (SELECT COALESCE((SELECT new_id FROM targets WHERE old_id=json_extract(links.value, '$.row_id')), json_extract(links.value, '$.row_id')) AS row_id,
+						COALESCE((SELECT new_id FROM targets WHERE old_id=json_extract(links.value, '$.partner_id')), json_extract(links.value, '$.partner_id')) AS partner_id,
+						json_extract(links.value, '$.move_cents') AS move_cents,
+						json_extract(links.value, '$.only_if_unlinked') AS only_if_unlinked,
+						EXISTS (SELECT 1 FROM transactions p WHERE p.id=COALESCE((SELECT new_id FROM targets WHERE old_id=json_extract(links.value, '$.partner_id')), json_extract(links.value, '$.partner_id'))) AS partner_exists,
+						(SELECT amount_cents FROM transactions WHERE id=COALESCE((SELECT new_id FROM targets WHERE old_id=json_extract(links.value, '$.partner_id')), json_extract(links.value, '$.partner_id'))) AS purchase_cents,
+						COALESCE((SELECT SUM(ABS(r.amount_cents)) FROM transactions r WHERE r.refund_of_id=COALESCE((SELECT new_id FROM targets WHERE old_id=json_extract(links.value, '$.partner_id')), json_extract(links.value, '$.partner_id'))
+							AND r.is_split=0 AND r.amount_cents<0 AND r.flag_income=0 AND r.id!=COALESCE((SELECT new_id FROM targets WHERE old_id=json_extract(links.value, '$.row_id')), json_extract(links.value, '$.row_id'))), 0) AS refunded_cents,
+						(SELECT refund_of_id IS NULL FROM transactions WHERE id=COALESCE((SELECT new_id FROM targets WHERE old_id=json_extract(links.value, '$.row_id')), json_extract(links.value, '$.row_id'))) AS unlinked
+						FROM links), eligible AS (SELECT * FROM candidate WHERE partner_exists
+						AND (only_if_unlinked=0 OR unlinked=1)), ordered AS (SELECT *,
+						SUM(move_cents) OVER (PARTITION BY partner_id ORDER BY row_id ROWS UNBOUNDED PRECEDING) AS running_cents
+						FROM eligible)
+					UPDATE transactions SET refund_of_id=ordered.partner_id FROM ordered
+					WHERE transactions.id=ordered.row_id AND ordered.running_cents<=MAX(0, ordered.purchase_cents-ordered.refunded_cents)
+					AND ${refundFitsSql("transactions.id", "ordered.partner_id")}
+					AND EXISTS (SELECT 1 FROM cash_delete_holds WHERE token=? AND restore_marker=?)`)
+				.bind(
+					JSON.stringify(targets),
+					JSON.stringify(targets),
+					JSON.stringify(links),
+					token,
+					marker,
+				),
+		);
+
+		if (snapshot.plans.length > 0)
+			// Stays raw: a CTE with json_each and a ROW_NUMBER window, batched with the raw writes.
+			writes.push(
+				db
+					.prepare(
+						`WITH targets AS (
+							SELECT CAST(json_extract(value, '$.id') AS INTEGER) AS old_id,
+								(SELECT MAX(id) FROM transactions) - (SELECT COUNT(*) FROM json_each(?)) + ROW_NUMBER() OVER (ORDER BY CAST(json_extract(value, '$.id') AS INTEGER)) AS new_id
+							FROM json_each(?)
+						)
+						UPDATE planned_expenses SET transaction_id = (SELECT new_id FROM targets WHERE old_id = json_extract(plans.value, '$.transaction_id'))
+						FROM json_each(?) AS plans
+						WHERE planned_expenses.id = json_extract(plans.value, '$.id') AND planned_expenses.transaction_id IS NULL
+						AND EXISTS (SELECT 1 FROM transactions nt WHERE nt.id = (SELECT new_id FROM targets WHERE old_id = json_extract(plans.value, '$.transaction_id'))
+							AND ${canPayPlanSql("nt", "planned_expenses.month", undefined, true)})
+						AND EXISTS (SELECT 1 FROM cash_delete_holds WHERE token=? AND restore_marker=?)`,
+					)
+					.bind(
+						JSON.stringify(targets),
+						JSON.stringify(targets),
+						JSON.stringify(snapshot.plans),
+						token,
+						marker,
+					),
+			);
+		const results = await db.batch(writes);
+
+		if (results[0]?.meta.changes !== 1) return null;
+
+		const lastInsertedId = Number(results[1]?.meta.last_row_id);
+
+		const mappedId = (id: number) =>
+			targets.some((row) => Number(row.id) === id)
+				? lastInsertedId -
+					targets.length +
+					targets
+						.map((row) => Number(row.id))
+						.sort((a, b) => a - b)
+						.indexOf(id) +
+					1
+				: id;
+
+		const restoredRowIds = links.map((link) => mappedId(link.row_id));
+
+		// Stays raw: json_each over restoredRowIds.
+		const restoredLinks = new Set(
+			(
+				await db
+					.prepare(
+						"SELECT id, refund_of_id FROM transactions WHERE id IN (SELECT value FROM json_each(?))",
+					)
+					.bind(JSON.stringify(restoredRowIds))
+					.all<{ id: number; refund_of_id: number | null }>()
+			).results
+				.filter((row) => row.refund_of_id !== null)
+				.map((row) => `${row.id}:${row.refund_of_id}`),
+		);
+
+		for (const link of links)
+			if (
+				!restoredLinks.has(
+					`${mappedId(link.row_id)}:${mappedId(link.partner_id)}`,
+				)
+			)
+				lostLinks.push(link.name);
+
+		if (snapshot.plans.length > 0) {
+			// Stays raw: an IN over a bound json_each list.
+			const plans = await db
+				.prepare(
+					"SELECT id, name, transaction_id AS transactionId FROM planned_expenses WHERE id IN (SELECT value FROM json_each(?))",
+				)
+				.bind(JSON.stringify(snapshot.plans.map(({ id }) => id)))
+				.all<{ id: number; name: string; transactionId: number | null }>();
+
+			for (const plan of plans.results) {
+				const paid = snapshot.plans.find(({ id }) => id === plan.id);
+
+				if (paid && plan.transactionId !== mappedId(paid.transaction_id))
+					lostLinks.push(plan.name);
+			}
+		}
+
+		return {
+			name: hold.displayName,
+			lostLinks,
+			alreadyRestored: false as const,
+			id: mappedId(Number(transaction.id)),
+		};
+	} catch {
+		return null;
+	}
+}

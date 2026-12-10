@@ -1,7 +1,7 @@
 import type { Child } from "hono/jsx";
-import { Wordmark } from "../views/brand";
-import { FeedbackButton } from "../views/feedback-button";
-import { DemoBanner } from "../views/layout";
+import { Wordmark } from "../views/layout/brand";
+import { FeedbackButton } from "../views/layout/feedback-button";
+import { DemoBanner } from "../views/layout/layout";
 
 export type Tier = "visual" | "interactive" | "flow";
 

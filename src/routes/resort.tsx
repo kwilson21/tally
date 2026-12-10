@@ -22,7 +22,7 @@ import {
 	recheckDone,
 	recheckMilestone,
 	recheckPage,
-} from "../views/recheck-line";
+} from "../views/suggestions/recheck-line";
 import { organizeAgain } from "./organize";
 import { categoriesAgain } from "./settings";
 import { suggestionsAgain } from "./suggestions";

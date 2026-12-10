@@ -1,10 +1,13 @@
 // How the push rule (src/rules/push.ts) reads its facts and saves what it decides (decisions 190 and 206). The rule decides in
 // TypeScript; the database only checks that what the rule read has not changed since, and raises an error when it has,
 // so a device is never stored for a person removed a moment earlier, and the cap is never worked out on stale rows.
+import { and, eq, ne, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/d1";
 import type { DeviceFacts, DeviceRequest, DeviceWrite } from "../rules/push";
 import type { Decided } from "../rules/terms";
 import { decideAndSave, guardedSave } from "./guarded-save";
 import { leftEmpty } from "./refused";
+import { pushSubscriptions } from "./schema";
 
 /** Whether the person (?1) is a member now, as SQL: 1 or 0. */
 const IS_MEMBER =
@@ -26,32 +29,48 @@ export async function deviceFacts(
 	member: string,
 	endpoint: string,
 ): Promise<DeviceFacts> {
-	// SAFETY: the batch below lists exactly three statements, so its results are the three D1Results typed here.
-	const [state, device, others] = (await db.batch([
-		db
-			.prepare(`SELECT ${IS_MEMBER} AS isMember, ${VERSION} AS version`)
-			.bind(member, endpoint),
-		db
-			.prepare(
-				"SELECT id, member_email AS owner FROM push_subscriptions WHERE endpoint = ?",
-			)
-			.bind(endpoint),
-		db
-			.prepare(
-				"SELECT id, created_at AS createdAt FROM push_subscriptions WHERE member_email = ?1 AND endpoint <> ?2",
-			)
-			.bind(member, endpoint),
-	])) as [
-		D1Result<{ isMember: number; version: string }>,
-		D1Result<{ id: number; owner: string }>,
-		D1Result<{ id: number; createdAt: string }>,
-	];
+	const orm = drizzle(db);
+
+	const isMemberExpr = sql<number>`(SELECT COUNT(*) FROM household_members WHERE email = ${member} AND removed_at IS NULL)`;
+
+	const versionExpr = sql<string>`(SELECT ${isMemberExpr} || '/'
+		|| COALESCE((SELECT id || ':' || hex(member_email) FROM push_subscriptions WHERE endpoint = ${endpoint}), '') || '/'
+		|| COALESCE((SELECT group_concat(id || ':' || created_at, '|')
+			FROM (SELECT id, created_at FROM push_subscriptions WHERE member_email = ${member} ORDER BY id)), ''))`;
+
+	const [state, device, others] = await orm.batch([
+		orm
+			.select({
+				isMember: isMemberExpr,
+				version: versionExpr,
+			})
+			.from(sql`(SELECT 1)`),
+		orm
+			.select({
+				id: pushSubscriptions.id,
+				owner: pushSubscriptions.memberEmail,
+			})
+			.from(pushSubscriptions)
+			.where(eq(pushSubscriptions.endpoint, endpoint)),
+		orm
+			.select({
+				id: pushSubscriptions.id,
+				createdAt: pushSubscriptions.createdAt,
+			})
+			.from(pushSubscriptions)
+			.where(
+				and(
+					eq(pushSubscriptions.memberEmail, member),
+					ne(pushSubscriptions.endpoint, endpoint),
+				),
+			),
+	]);
 
 	return {
-		isMember: state.results[0]?.isMember === 1,
-		device: device.results[0] ?? null,
-		others: others.results,
-		version: state.results[0]?.version ?? "",
+		isMember: state[0]?.isMember === 1,
+		device: device[0] ?? null,
+		others,
+		version: state[0]?.version ?? "",
 	};
 }
 
@@ -111,3 +130,50 @@ export const decideDevice = <E>(
 			),
 		gaveUp: "The person's devices kept changing while one was being saved.",
 	});
+
+export type PushDevice = {
+	id: number;
+	email: string;
+	endpoint: string;
+	p256dh: string;
+	auth: string;
+};
+
+/**
+ * Every device with an active household member, at most `maxPerPerson` newest per person.
+ * Stays raw: uses ROW_NUMBER() OVER (PARTITION BY ...) window function.
+ */
+export async function readPushDevices(
+	db: D1Database,
+	maxPerPerson: number,
+): Promise<PushDevice[]> {
+	const { results } = await db
+		.prepare(
+			`SELECT id, email, endpoint, p256dh, auth FROM (
+				SELECT s.id, s.member_email AS email, s.endpoint, s.p256dh, s.auth,
+					ROW_NUMBER() OVER (PARTITION BY s.member_email ORDER BY s.created_at DESC, s.id DESC) AS newest
+				FROM push_subscriptions s JOIN household_members m ON m.email = s.member_email
+			) WHERE newest <= ? ORDER BY email, id`,
+		)
+		.bind(maxPerPerson)
+		.all<PushDevice>();
+
+	return results;
+}
+
+/** Deletes a push subscription that returned 404/410, guarded by both id and endpoint, using Drizzle ORM. */
+export async function deleteGonePushDevice(
+	db: D1Database,
+	id: number,
+	endpoint: string,
+): Promise<void> {
+	await drizzle(db)
+		.delete(pushSubscriptions)
+		.where(
+			and(
+				eq(pushSubscriptions.id, id),
+				eq(pushSubscriptions.endpoint, endpoint),
+			),
+		)
+		.run();
+}

@@ -1,4 +1,4 @@
-import { merchantColumnSql } from "../db/merchant-key";
+import { loadTallyExportBatch, loadTransactionsForCsv } from "../db/export";
 import { tidyName } from "../transactions/tidy-name";
 
 export const EXPORT_COLUMNS = {
@@ -86,35 +86,8 @@ function csvText(value: string | null): string {
 	return /^[\s\t\r\n]*[=+\-@|]|^[\t\r\n]/.test(value) ? `'${value}` : value;
 }
 
-type CsvRow = {
-	date: string;
-	raw_name: string;
-	display_name: string | null;
-	own_name: string | null;
-	amount_cents: number;
-	category: string | null;
-	excluded: number;
-	kind: string | null;
-	for_person: string;
-	note: string | null;
-	account: string;
-};
-
 export async function transactionsCsv(db: D1Database): Promise<string> {
-	const { results } = await db
-		.prepare(
-			`SELECT t.date, t.raw_name, ${merchantColumnSql("t", "display_name")} AS display_name, t.own_name AS own_name, t.amount_cents,
-				c.name AS category, t.excluded,
-				CASE t.kind WHEN 'subscription' THEN 'Subscription' WHEN 'one_off' THEN 'One-off' WHEN 'bill' THEN 'Bill' WHEN 'transfer' THEN 'Transfer' END AS kind,
-				COALESCE(hp.name, 'no one') AS for_person, t.note, a.name AS account
-			FROM transactions t
-			JOIN accounts a ON a.id = t.account_id
-			LEFT JOIN categories c ON c.id = t.category_id
-			LEFT JOIN household_people hp ON hp.id = t.for_person_id
-			WHERE t.is_split = 0
-			ORDER BY t.date DESC, t.id DESC`,
-		)
-		.all<CsvRow>();
+	const results = await loadTransactionsForCsv(db);
 
 	const rows: CsvValue[][] = [
 		[
@@ -160,23 +133,18 @@ export const OWN_STATEMENTS = {
 export async function tallyExport(db: D1Database) {
 	const tables = Object.entries(EXPORT_COLUMNS);
 
-	const results = await db.batch([
-		...tables.map(([table, columns]) =>
-			db.prepare(`SELECT ${columns} FROM ${table}`),
-		),
-		db.prepare(OWN_STATEMENTS.plaid_items),
-		db.prepare(OWN_STATEMENTS.documents),
-	]);
-
-	const [plaidItems, documents] = results.slice(tables.length);
+	const loaded = await loadTallyExportBatch(
+		db,
+		tables,
+		OWN_STATEMENTS.plaid_items,
+		OWN_STATEMENTS.documents,
+	);
 
 	return {
 		schema_version: 1,
 		exported_at: new Date().toISOString(),
-		...Object.fromEntries(
-			tables.map(([table], index) => [table, results[index]?.results]),
-		),
-		plaid_items: plaidItems?.results,
-		documents: documents?.results,
+		...loaded.tables,
+		plaid_items: loaded.plaid_items,
+		documents: loaded.documents,
 	};
 }

@@ -5,7 +5,7 @@ import {
 	LedgerSheetSpecimen,
 	SheetSpecimen,
 } from "../design-system/catalog";
-import { Layout } from "../views/layout";
+import { Layout } from "../views/layout/layout";
 
 export const designSystem = new Hono<{ Bindings: Env }>();
 

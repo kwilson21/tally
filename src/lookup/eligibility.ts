@@ -2,14 +2,14 @@
 // row per transaction in one batch and decides each row's facts in TypeScript. Nothing here writes, asks Jev or searches.
 
 import { cleanBankText } from "../clean-bank-text";
-import { FOLLOWS_PURCHASE } from "../db/counted-month";
-import { merchantKeySql } from "../db/merchant-key";
 import {
-	type JevSeen,
-	type JevSeenColumns,
-	jevSeenColumnsSql,
-	jevSeenOf,
-} from "../db/transactions";
+	distinctTransactionMerchantKeys,
+	fetchEligibilityBatch,
+	holdsJevAnswerSql,
+	jevAskedSql,
+	type ReadRow,
+} from "../db/lookup-eligibility";
+import { type JevSeen, jevSeenOf } from "../db/transactions";
 import { retryStateOf } from "../machines/jev-retry";
 import { inputMark, markState } from "./input-mark";
 import {
@@ -17,7 +17,8 @@ import {
 	lookupTextOf,
 	privateTextReason,
 } from "./lookup-text";
-import { MAYBE_IN_RANGE_SQL } from "./texts";
+
+export { holdsJevAnswerSql, jevAskedSql, type ReadRow };
 
 /** One transaction, as the decision reads it. */
 export type EligibilityRow = {
@@ -93,29 +94,6 @@ function decideText(rows: EligibilityRow[]): Eligibility {
 }
 
 /**
- * True when the row holds a Jev answer: any column Jev's answer writes (saveJevResultStatements), read from the row
- * itself. A person's choice on its own is not one of them, so a row a person filed and Jev never asked does not hold one.
- */
-export function holdsJevAnswerSql(alias: string): string {
-	return `(${alias}.category_confidence IS NOT NULL OR ${alias}.jev_category_id IS NOT NULL
-		OR ${alias}.jev_also_category_id IS NOT NULL OR ${alias}.income_confidence IS NOT NULL
-		OR ${alias}.transfer_confidence IS NOT NULL OR ${alias}.category_source = 'jev'
-		OR ${alias}.income_source = 'jev' OR ${alias}.excluded_source = 'jev'
-		OR ${alias}.jev_none_fit = 1 OR ${alias}.jev_mixed IS NOT NULL OR ${alias}.details_asked = 1
-		OR (${alias}.credit_reviewed = 1 AND ${alias}.credit_reviewed_by IS NULL AND ${alias}.amount_cents < 0))`;
-}
-
-/**
- * The one rule for "Jev was asked about this row": it has a lookup_cleared row, or it holds a Jev answer (holdsJevAnswerSql),
- * or Jev has failed on it at least once (jev_attempts above zero, even at the cap). A row a person filed that none of these
- * touch was never asked, so a person's or a rule's choice alone never holds its store back.
- */
-export function jevAskedSql(alias: string): string {
-	return `(${holdsJevAnswerSql(alias)} OR ${alias}.jev_attempts > 0
-		OR EXISTS (SELECT 1 FROM lookup_cleared jaMark WHERE jaMark.transaction_id = ${alias}.id))`;
-}
-
-/**
  * A read row's privacy and sign, pure: `privateText` judges a text (privateTextReason) and is passed in so each distinct text is
  * judged once. A row with no account is never a sign (the LEFT JOIN leaves its account empty), but its privacy facts still apply.
  */
@@ -147,66 +125,8 @@ export function readRowFacts(
 	return { private: isPrivate, sign };
 }
 
-/** One transaction's columns for the read: its live facts, its stored mark, and what Jev is told (jevSeenColumnsSql). */
-export type ReadRow = JevSeenColumns & {
-	id: number;
-	rawName: string;
-	plaidColumn: string | null;
-	plaidTransactionId: string | null;
-	flagTransfer: number;
-	flagIncome: number;
-	flagReimbursement: number;
-	excluded: number;
-	transferKind: number;
-	maybe: number | null;
-	parentId: number | null;
-	isSplit: number;
-	/** FOLLOWS_PURCHASE: a refund that follows its linked purchase, which pendingForJev never selects. */
-	followsPurchase: number;
-	accountSubtype: string | null;
-	categoryId: number | null;
-	categorySource: string | null;
-	categoryConfidence: number | null;
-	attempts: number;
-	/** jevAskedSql: Jev was asked about this row (an answer, a mark, or a failed ask). */
-	jevAsked: number;
-	storedPrivate: number | null;
-	merchantRule: number;
-	markInput: string | null;
-	markCleared: number | null;
-};
-
-const READ_SQL = `SELECT t.id AS id, t.raw_name AS rawName, t.plaid_category AS plaidColumn,
-		t.plaid_transaction_id AS plaidTransactionId, t.flag_transfer AS flagTransfer,
-		t.flag_income AS flagIncome, t.flag_reimbursement AS flagReimbursement, t.excluded AS excluded,
-		(t.kind = 'transfer') AS transferKind, (${MAYBE_IN_RANGE_SQL}) AS maybe,
-		t.parent_id AS parentId, t.is_split AS isSplit, (${FOLLOWS_PURCHASE}) AS followsPurchase, a.subtype AS accountSubtype,
-		t.category_id AS categoryId, t.category_source AS categorySource,
-		t.category_confidence AS categoryConfidence, t.jev_attempts AS attempts,
-		${jevAskedSql("t")} AS jevAsked, mlt.private AS storedPrivate,
-		EXISTS (SELECT 1 FROM merchants m JOIN categories c ON c.id = m.default_category_id
-			WHERE m.raw_name = ${merchantKeySql("t")} AND c.archived = 0) AS merchantRule,
-		lc.input_mark AS markInput, lc.cleared AS markCleared,
-		${jevSeenColumnsSql()}
-	FROM transactions t
-	LEFT JOIN accounts a ON a.id = t.account_id
-	LEFT JOIN household_people hp ON hp.id = t.for_person_id
-	LEFT JOIN transactions rp ON rp.id = t.refund_of_id
-	LEFT JOIN merchant_lookup_texts mlt ON mlt.merchant_key = ${merchantKeySql("t")}
-	LEFT JOIN lookup_cleared lc ON lc.transaction_id = t.id`;
-
-/** The bank-text rules that settle a text: the cleaned text of each rule whose category is not archived. */
-const RULES_SQL = `SELECT r.cleaned_text AS cleanedText FROM bank_text_rules r
-	JOIN categories c ON c.id = r.category_id WHERE c.archived = 0`;
-
 /**
- * The jev state of a row, for every row. Truth table (branch = a split parent or a refund that follows its purchase):
- *   waiting state, not branch              -> waiting (ordinary: Jev is still to be asked)
- *   gave_up state, not branch, no mark     -> gave_up (uncategorized, Jev gave up, no privacy answer: BUG_GAVE_UP_OK)
- *   anything else                          -> answered when Jev was asked (jevAskedSql), otherwise never
- * So a filed, unsure, branch or gave-up-with-mark row that Jev was ever asked about is answered (and owed without a current
- * mark); only a row Jev was never asked about, filed by a person or a rule, is never. The combinations are walked in
- * test/lookup-eligibility.test.ts.
+ * The jev state of a row, for every row.
  */
 export function jevOf(row: ReadRow): EligibilityRow["jev"] {
 	const state = retryStateOf({
@@ -227,54 +147,31 @@ export function jevOf(row: ReadRow): EligibilityRow["jev"] {
 }
 
 /**
- * The read: one batch over transactions and the live rules, decided in TypeScript. When `only.lookupTexts` is given,
- * resolves matching live `merchant_key`s first so stale `merchant_lookup_texts` rows are still found while avoiding
- * transferring and hashing unrelated transaction rows.
+ * The read: gathers transactions and live rules via src/db/lookup-eligibility.ts, decided in TypeScript.
  */
 export async function readEligibilityRows(
 	db: D1Database,
 	only?: { lookupTexts: string[] },
 ): Promise<ReadEligibilityRow[]> {
 	const wanted = only ? new Set(only.lookupTexts) : null;
-	let readStatement: D1PreparedStatement;
+	let matchingKeys: string[] | undefined;
 
 	if (wanted) {
 		if (wanted.size === 0) return [];
 
-		const { results: distinctKeys } = await db
-			.prepare(
-				`SELECT DISTINCT ${merchantKeySql("t")} AS merchantKey FROM transactions t`,
-			)
-			.all<{ merchantKey: string }>();
+		const distinctKeys = await distinctTransactionMerchantKeys(db);
 
-		const matchingKeys = distinctKeys
-			.map((row) => row.merchantKey)
-			.filter((key) => {
-				const text = lookupTextOf(key);
+		matchingKeys = distinctKeys.filter((key) => {
+			const text = lookupTextOf(key);
 
-				return text !== null && wanted.has(text);
-			});
+			return text !== null && wanted.has(text);
+		});
 
 		if (matchingKeys.length === 0) return [];
-
-		readStatement = db
-			.prepare(
-				`${READ_SQL} WHERE ${merchantKeySql("t")} IN (SELECT value FROM json_each(?))`,
-			)
-			.bind(JSON.stringify(matchingKeys));
-	} else {
-		readStatement = db.prepare(READ_SQL);
 	}
 
-	const batch = await db.batch([readStatement, db.prepare(RULES_SQL)]);
-
-	// SAFETY: READ_SQL selects exactly the ReadRow columns, and RULES_SQL selects cleanedText, so each result has its shape.
-	const readRows = (batch[0]?.results ?? []) as ReadRow[];
-	// SAFETY: see above; RULES_SQL's rows are { cleanedText }.
-	const ruleRows = (batch[1]?.results ?? []) as { cleanedText: string }[];
-
-	const rules = new Set(ruleRows.map((rule) => rule.cleanedText));
-
+	const { readRows, ruleTexts } = await fetchEligibilityBatch(db, matchingKeys);
+	const rules = new Set(ruleTexts);
 	const textReasons = new Map<string, boolean>();
 
 	const privateText = (text: string) => {
@@ -316,7 +213,6 @@ export async function readEligibilityRows(
 				mark,
 				ruleSettled:
 					row.merchantRule === 1 || rules.has(cleanBankText(row.rawName)),
-				// No account (the LEFT JOIN leaves it empty): the facts Jev would be told are not all known, so none is given.
 				seen: row.accountType === null ? null : seen,
 			};
 		}),

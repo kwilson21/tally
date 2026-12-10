@@ -3,8 +3,9 @@
 
 import { daysBefore } from "../dates";
 import { amountRowsByBill } from "../db/bill-amounts";
+import { type DbBill, loadBillWithPaymentsRows } from "../db/bills";
 import { billPeriodMonth, type CountedBill } from "../db/counted-month";
-import type { BillRowData } from "../views/bill-row";
+import type { BillRowData } from "../views/bills/bill-row";
 import { type AmountRow, amountForMonth } from "./amount";
 import {
 	type BillStatus,
@@ -15,55 +16,11 @@ import {
 } from "./status";
 import type { BillTotalFrequency } from "./totals";
 
-export type DbBill = {
-	id: number;
-	name: string;
-	amount_cents: number;
-	due_day: number;
-	frequency: "monthly" | "yearly" | "weekly" | "biweekly" | "quarterly";
-	anchor_month: number | null;
-	anchor_date: string | null;
-	category_id: number | null;
-	merchant_raw_name: string;
-	merchant_raw_text: number;
-	active: number;
-	added_on: string | null;
-	icon: string | null;
-	color: string | null;
-	payment_period?: string | null;
-	payment_date?: string | null;
-	payment_amount_cents?: number | null;
-};
-
-function previousMonth(today: string) {
-	const year = Number(today.slice(0, 4));
-	const month = Number(today.slice(5, 7));
-
-	return month === 1
-		? `${year - 1}-12`
-		: `${year}-${String(month - 1).padStart(2, "0")}`;
-}
+export type { DbBill };
 
 /** Every bill with its status, as of `today`: the household's date, read once by the request. */
 export async function loadBillRows(db: D1Database, today: string) {
-	// stays SQL: b.* with aliased joins must match the exported snake_case DbBill, which would need ~25 aliased keys (decision 179).
-	const rows = await db
-		.prepare(
-			`SELECT b.*, c.icon, c.color, bp.period AS payment_period, t.date AS payment_date, t.amount_cents AS payment_amount_cents
-			 FROM bills b
-			 LEFT JOIN categories c ON c.id=b.category_id
-			 LEFT JOIN bill_payments bp ON bp.bill_id=b.id AND bp.status='linked'
-			   AND (bp.period >= ? OR (length(bp.period)=4 AND bp.period >= ?) OR (b.frequency='quarterly' AND bp.period >= ?))
-			 LEFT JOIN transactions t ON t.id=bp.transaction_id
-			 ORDER BY b.id`,
-		)
-		// Only the periods billOccurrence can pick: last month on, or last year on.
-		.bind(
-			previousMonth(today),
-			String(Number(today.slice(0, 4)) - 1),
-			`${Number(today.slice(0, 4)) - 1}-Q1`,
-		)
-		.all<DbBill>();
+	const rows = await loadBillWithPaymentsRows(db, today);
 
 	const result: (BillRowData & {
 		active: boolean;
@@ -93,7 +50,7 @@ export async function loadBillRows(db: D1Database, today: string) {
 
 	const byBill = new Map<number, DbBill[]>();
 
-	for (const row of rows.results) {
+	for (const row of rows) {
 		const list = byBill.get(row.id);
 
 		if (list) list.push(row);

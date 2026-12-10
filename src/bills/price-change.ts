@@ -5,19 +5,14 @@
 // "Not this bill" stores a dismissal, the same `dismissed` row "Not this one" makes, so that payment is
 // never offered for that bill and month again. An offer never links anything by itself.
 
-import { dayNumber, daysBefore, householdMonth } from "../dates";
-import { occurrenceAmountSql } from "../db/bill-amounts";
+import { dayNumber, daysBefore } from "../dates";
 import {
-	paysBillGroupSql,
-	paysPlanGroupSql,
-	paysPlanSql,
-} from "../db/counted-month";
-import {
-	isMerchantTextSql,
-	merchantColumnSql,
-	merchantTextArgs,
-} from "../db/merchant-key";
-import { ownNameSql } from "../db/own-name";
+	acceptPriceOfferInDb,
+	dismissPriceOfferInDb,
+	loadPriceOfferCandidatesBatch,
+	loadPriceOfferCandidatesForBill,
+	type PriceOfferCandidateRow,
+} from "../db/bills";
 import { tidyName } from "../transactions/tidy-name";
 import { BIG_BILL_CENTS } from "./guards";
 import {
@@ -93,42 +88,10 @@ export type OfferBill = {
 	linked: boolean;
 };
 
-type Row = {
-	id: number;
-	date: string;
-	amountCents: number;
-	rawName: string;
-	displayName: string | null;
-};
-
-/** The same-merchant payments near an occurrence that nothing has claimed and nobody has turned away. */
-function candidates(db: D1Database, bill: OfferBill): D1PreparedStatement {
-	const window = billDateWindowDays(bill.frequency);
-
-	return db
-		.prepare(
-			`SELECT t.id, t.date, t.amount_cents AS amountCents, t.raw_name AS rawName,
-			        COALESCE(${ownNameSql("t")}, ${merchantColumnSql("t", "display_name")}) AS displayName
-			 FROM transactions t
-			 WHERE ${isMerchantTextSql("t")} AND t.is_split = 0 AND t.flag_income = 0
-			   AND t.date BETWEEN ? AND ?
-			   AND NOT ${paysBillGroupSql("t")}
-			   AND NOT ${paysPlanSql("t")}
-			   AND NOT EXISTS (SELECT 1 FROM bill_payments dismissed WHERE dismissed.bill_id = ? AND dismissed.period = ? AND dismissed.transaction_id = t.id AND dismissed.status = 'dismissed')`,
-		)
-		.bind(
-			...merchantTextArgs({
-				merchant_raw_name: bill.merchantRawName,
-				merchant_raw_text: bill.merchantRawText,
-			}),
-			daysBefore(bill.dueDate, window),
-			daysBefore(bill.dueDate, -window),
-			bill.id,
-			bill.period,
-		);
-}
-
-function offerFrom(rows: Row[], bill: OfferBill): PriceOffer | undefined {
+function offerFrom(
+	rows: PriceOfferCandidateRow[],
+	bill: OfferBill,
+): PriceOffer | undefined {
 	const picked = pickPriceOffer(
 		rows,
 		bill.dueDate,
@@ -155,13 +118,28 @@ const asks = (bill: OfferBill) =>
 	(bill.status === "due" || bill.status === "overdue") &&
 	!bill.linked;
 
+const offerRange = (bill: OfferBill) => {
+	const window = billDateWindowDays(bill.frequency);
+
+	return {
+		startDate: daysBefore(bill.dueDate, window),
+		endDate: daysBefore(bill.dueDate, -window),
+	};
+};
+
 /** The offer for one bill's occurrence, or undefined. */
 export async function findPriceOffer(
 	db: D1Database,
 	bill: OfferBill,
 ): Promise<PriceOffer | undefined> {
 	if (!asks(bill)) return undefined;
-	const { results } = await candidates(db, bill).all<Row>();
+	const { startDate, endDate } = offerRange(bill);
+	const results = await loadPriceOfferCandidatesForBill(
+		db,
+		bill,
+		startDate,
+		endDate,
+	);
 
 	return offerFrom(results, bill);
 }
@@ -176,12 +154,13 @@ export async function loadPriceOffers(
 
 	if (!asked.length) return offers;
 
-	const answers = await db.batch<Row>(
-		asked.map((bill) => candidates(db, bill)),
+	const answers = await loadPriceOfferCandidatesBatch(
+		db,
+		asked.map((bill) => ({ bill, ...offerRange(bill) })),
 	);
 
 	asked.forEach((bill, i) => {
-		const offer = offerFrom(answers[i]?.results ?? [], bill);
+		const offer = offerFrom(answers[i] ?? [], bill);
 
 		if (offer) offers.set(bill.id, offer);
 	});
@@ -190,35 +169,11 @@ export async function loadPriceOffers(
 }
 
 /**
- * What must still be true for an accept to go through, as one condition every statement of it shares:
- * linking the payment to the occurrence would be new (nothing is linked to the payment, and nothing to
- * the occurrence, and no plan pays the payment or one of its parts), the payment is still the charge the
- * person saw, the occurrence is still at the amount they saw, and the bill is still at its current amount,
- * which `seenCurrent` (?7) holds. The bill may also
- * be at the charge already: the amount update runs before the link and moves it there, and the link is then
- * checked against the same condition. Numbered parameters: ?1 payment, ?2 bill, ?3 period, ?6 the
- * occurrence's month, ?7 the bill's current amount on the page, and the charge and the occurrence's amount
- * seen, named by `charge` and `seen`.
- */
-const stillOffered = (charge: string, seen: string) =>
-	`NOT EXISTS (SELECT 1 FROM bill_payments linked WHERE linked.status = 'linked'
-	   AND (linked.transaction_id = ?1 OR (linked.bill_id = ?2 AND linked.period = ?3)))
-	 AND NOT EXISTS (SELECT 1 FROM transactions pt WHERE pt.id = ?1 AND (${paysBillGroupSql("pt")} OR ${paysPlanGroupSql("pt")}))
-	 AND EXISTS (SELECT 1 FROM transactions WHERE id = ?1 AND amount_cents = ${charge})
-	 AND ${occurrenceAmountSql("?2", "?6")} IN (${charge}, ${seen})
-	 AND EXISTS (SELECT 1 FROM bills WHERE id = ?2 AND amount_cents IN (${charge}, ?7))`;
-
-/**
  * A person says yes: the payment pays the occurrence (`matched_by = user`) and the bill's amount becomes
  * what was charged, in one batch. An excluded payment counts once linked, whatever its exclusion (spec
  * §8.5), which this never writes. The page's prices must all still hold: `seenBillCents` is the
  * occurrence's amount on the page they answered, the offer's amount is the charge on it, and
  * `seenCurrentCents` is the bill's own current amount there.
- *
- * Every statement carries the same condition (`stillOffered`), checked as the batch runs, so they
- * write together or not at all: if another tab linked this payment or this month in the meantime, or the
- * bill was edited, or the charge corrected, nothing is written and this returns false. The amount row and
- * the update go before the link on purpose: the link is then checked against the charge the update set.
  */
 export async function acceptPriceOffer(
 	db: D1Database,
@@ -232,44 +187,17 @@ export async function acceptPriceOffer(
 	/** The household's month (YYYY-MM) when the caller has it; read here otherwise. */
 	month?: string,
 ): Promise<boolean> {
-	// The new amount takes effect from this month (?8), the month they were looking at when they said
-	// yes (decision 178). Earlier months keep the amounts they had.
-	const effectiveMonth = month ?? (await householdMonth(db));
-
-	const binds = [
-		offer.transactionId,
+	return acceptPriceOfferInDb(
+		db,
 		billId,
 		period,
+		offer.transactionId,
 		offer.amountCents,
 		seenBillCents,
 		dueMonth,
 		seenCurrentCents,
-		effectiveMonth,
-	];
-
-	// D1 wants exactly the parameters a statement names, so statements that don't use ?8 get the first seven.
-	const results = await db.batch([
-		db
-			.prepare(
-				`INSERT INTO bill_amounts (bill_id, effective_month, amount_cents)
-				 SELECT ?2, ?8, ?4 WHERE ${stillOffered("?4", "?5")}
-				 ON CONFLICT (bill_id, effective_month) DO UPDATE SET amount_cents = excluded.amount_cents`,
-			)
-			.bind(...binds),
-		db
-			.prepare(
-				`UPDATE bills SET amount_cents = ?4 WHERE id = ?2 AND ${stillOffered("?4", "?5")}`,
-			)
-			.bind(...binds.slice(0, 7)),
-		db
-			.prepare(
-				`INSERT OR IGNORE INTO bill_payments(bill_id,period,transaction_id,matched_by,status)
-				 SELECT ?2, ?3, ?1, 'user', 'linked' WHERE ${stillOffered("?4", "?5")}`,
-			)
-			.bind(...binds.slice(0, 7)),
-	]);
-
-	return (results[2]?.meta.changes ?? 0) > 0;
+		month,
+	);
 }
 
 /**
@@ -283,13 +211,5 @@ export async function dismissPriceOffer(
 	period: string,
 	transactionId: number,
 ): Promise<void> {
-	// stays SQL: INSERT ... SELECT WHERE NOT EXISTS; Drizzle's insert-select lists all 8 columns, and no unique key covers dismissed rows (decision 179).
-	await db
-		.prepare(
-			`INSERT INTO bill_payments(bill_id,period,transaction_id,matched_by,status)
-			 SELECT ?1,?2,?3,'user','dismissed'
-			 WHERE NOT EXISTS (SELECT 1 FROM bill_payments WHERE bill_id = ?1 AND period = ?2 AND transaction_id = ?3 AND status = 'dismissed')`,
-		)
-		.bind(billId, period, transactionId)
-		.run();
+	await dismissPriceOfferInDb(db, billId, period, transactionId);
 }

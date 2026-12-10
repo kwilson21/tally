@@ -6,9 +6,8 @@ import { householdToday } from "../dates";
 import {
 	type PayAnswer,
 	readFirstTally,
-	strokeStatement,
+	saveSetupSavingsAnswer,
 } from "../db/first-tally";
-import { currentGoalSql, savingsGoalStatement } from "../db/savings-goals";
 import { readAtEdge } from "../edge";
 import { RowId, WholeCentsText } from "../edge-kinds";
 import { keepHeading, keepReply } from "../first-tally/bills";
@@ -31,14 +30,12 @@ import { FINISH_HEADING } from "../first-tally/finish";
 import {
 	answerPay,
 	budgetsStepShown,
-	budgetsStrokeGuard,
 	type FinishRead,
 	type FirstPageModel,
 	isSavedCents,
 	keepBills,
 	keepBudgetAnswers,
 	type PayMerchant,
-	savingsAnswerStatement,
 	savingsOpen,
 	settleAndLoad,
 } from "../first-tally/first-page";
@@ -54,8 +51,8 @@ import {
 	type QuestionsNotOpen,
 } from "../rules/setup";
 import { type Decided, decided } from "../rules/terms";
-import { Layout } from "../views/layout";
-import { SetupFinish } from "../views/setup-finish";
+import { Layout } from "../views/layout/layout";
+import { SetupFinish } from "../views/setup/setup-finish";
 import {
 	type BudgetError,
 	SetupBills,
@@ -63,7 +60,7 @@ import {
 	SetupOneBudget,
 	SetupPay,
 	SetupSavings,
-} from "../views/setup-questions";
+} from "../views/setup/setup-questions";
 
 // The setup questions' answers (P142 A, spec §8.8, decision 148, #773): the questions are asked at /setup, one screen at a
 // time, and each answer is a POST here that writes it and swaps the screen (#setup-screen). Without JavaScript the answer
@@ -683,24 +680,16 @@ firstPage.post("/setup/savings", async (c) => {
 
 	// The goal is written only after the answer landed (changes() > 0 is the answer's own write), and only when no goal above
 	// $0 is set, so a goal Home set keeps its amount.
-	const results = await db.batch([
-		savingsAnswerStatement(db, month, answer === "save" ? cents : "skipped"),
-		...(answer === "save"
-			? [
-					savingsGoalStatement(
-						db,
-						cents,
-						month,
-						`changes() > 0 AND ${currentGoalSql(month)} IS NULL`,
-					),
-				]
-			: []),
-		strokeStatement(db, "budgets", today, budgetsStrokeGuard(month)),
-	]);
+	const saved = await saveSetupSavingsAnswer(db, {
+		month,
+		today,
+		answer,
+		cents,
+	});
 
 	const after = await settleAndLoad(db, today);
 
-	if ((results[0]?.meta.changes ?? 0) === 0)
+	if (!saved)
 		// Nothing was saved: a category added since the screen drew asks its budget again, otherwise the screen is as it is now.
 		return askedIds(after).size > 0
 			? answered(c, after, budgetsMovedOnWords(), "info")

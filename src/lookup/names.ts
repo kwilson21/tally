@@ -1,9 +1,14 @@
 // The names' side of the store's line (spec §7, "Where the line goes" and "The wait"; decisions 216 and 225): which asked
 // stores a name waits for, which bank texts may be asked with a line, the read made just before each call, and the save
-// guard for an answer asked with one. Plain TypeScript with SQL fragments, as line.ts is; the lookup itself is run.ts.
+// guard for an answer asked with one.
 
 import { type AiSwitches, STILL_ON_SQL } from "../db/ai-switches";
-import { SWITCHES_ON } from "../db/store-lookups";
+import {
+	linedMerchantKeys,
+	pendingLookupTexts,
+	readStandingLine,
+	SWITCHES_ON,
+} from "../db/store-lookups";
 import { qualifies } from "./claims";
 import { readEligibility } from "./eligibility";
 import { lookupAsks } from "./gate";
@@ -23,16 +28,10 @@ export async function waitingLookupTexts(
 ): Promise<string[]> {
 	if (!lookupAsks(env, switches)) return [];
 
-	// stays raw: the pending rows are read once, and no cap applies (decision 209)
-	const { results } = await db
-		.prepare(
-			"SELECT lookup_text AS text FROM merchant_lookups WHERE status = 'pending'",
-		)
-		.all<{ text: string }>();
+	const texts = await pendingLookupTexts(db);
 
-	if (results.length === 0) return [];
+	if (texts.length === 0) return [];
 
-	const texts = results.map((row) => row.text);
 	const verdicts = await readEligibility(db, { lookupTexts: texts });
 
 	return texts.filter((text) => qualifies(env, switches, verdicts.get(text)));
@@ -50,14 +49,7 @@ export async function linedNames(
 ): Promise<Map<string, string>> {
 	if (rawNames.length === 0 || !lookupAsks(env, switches)) return new Map();
 
-	// stays raw: a set of at most one run's names, read once (decision 209)
-	const { results } = await db
-		.prepare(
-			`SELECT k.merchant_key AS rawName, k.lookup_text AS text FROM merchant_lookup_texts k
-			 WHERE k.merchant_key IN (SELECT value FROM json_each(?)) AND ${lineStandsSql("k.lookup_text")}`,
-		)
-		.bind(JSON.stringify(rawNames))
-		.all<{ rawName: string; text: string }>();
+	const results = await linedMerchantKeys(db, rawNames);
 
 	return new Map(
 		results
@@ -67,24 +59,13 @@ export async function linedNames(
 }
 
 /**
- * The line of a lookup text as it stands at this call: the line, or null when it no longer stands (spec §7:248). The
- * spec asks for this read immediately before each name call, not once for the run, which is why the caller reads it
- * inside its loop despite decision 209.
+ * The line of a lookup text as it stands at this call: the line, or null when it no longer stands (spec §7:248).
  */
 export async function readLineForName(
 	db: D1Database,
 	text: string,
 ): Promise<string | null> {
-	// stays raw: a single row read per call, by the lookup text (decision 179)
-	const row = await db
-		.prepare(
-			`SELECT ml.line AS line FROM merchant_lookups ml WHERE ml.lookup_text = ?
-			 AND ${lineStandsSql("ml.lookup_text")} AND ${STILL_ON_SQL}`,
-		)
-		.bind(text, SWITCHES_ON)
-		.first<{ line: string | null }>();
-
-	return row?.line ?? null;
+	return readStandingLine(db, text);
 }
 
 /**

@@ -10,6 +10,7 @@ import { readAiSwitches } from "../db/ai-switches";
 import {
 	claimStatements,
 	dropLineStatements,
+	executeLookupBatch,
 	failStatement,
 	holdsClaim,
 	letGoStatement,
@@ -138,7 +139,7 @@ export async function claimNext(
 		);
 	}
 
-	const results = statements.length > 0 ? await db.batch(statements) : [];
+	const results = await executeLookupBatch(db, statements);
 
 	if (!asks || !pick.pick) return null;
 
@@ -304,7 +305,7 @@ export async function saveClaimed(
 		letGoStatement(db, { text: claim.text, token: claim.token }),
 	];
 
-	const results = await db.batch(statements);
+	const results = await executeLookupBatch(db, statements);
 
 	return { saved: move !== null && (results[0]?.meta.changes ?? 0) > 0 };
 }
