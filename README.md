@@ -3,7 +3,7 @@
 A budgeting app. My family is the first to use it, and I’m building it for others too.
 
 - **Public demo:** https://tally-demo.thesuperhuman.us (fictional data; resets nightly). Visitors can explore Tally there. My family’s separate instance is private.
-- **Design:** [spec](docs/superpowers/specs/2026-09-22-tally-design.md) · [decisions](docs/decisions.md) · [roadmap](ROADMAP.md)
+- **Design:** [spec](docs/superpowers/specs/2026-09-22-tally-design.md) · [decisions](docs/archive/decisions.md) · [roadmap](ROADMAP.md)
 
 ## How it works
 
