@@ -10,9 +10,6 @@ import { bindings, defineConfig, exports, triggers } from "cf/config";
 // Set once at project start; bump deliberately, never automatically.
 const COMPATIBILITY_DATE = "2026-09-22";
 
-// Temporal (dates, time zones) is on by default only from 2026-12-01; we turn it on now.
-const COMPATIBILITY_FLAGS = ["temporal"];
-
 const ENTRYPOINT = "./src/index.tsx";
 const PROD_ENTRYPOINT = "./src/entry-prod.ts";
 
@@ -41,7 +38,6 @@ export default defineConfig((ctx) => {
 				worker: {
 					name: "tally-demo",
 					compatibilityDate: COMPATIBILITY_DATE,
-					compatibilityFlags: COMPATIBILITY_FLAGS,
 					entrypoint: ENTRYPOINT,
 					// Served only at its custom domain. Cloudflare creates the DNS record and certificate on deploy.
 					workersDev: false,
@@ -77,7 +73,6 @@ export default defineConfig((ctx) => {
 				worker: {
 					name: "tally-production",
 					compatibilityDate: COMPATIBILITY_DATE,
-					compatibilityFlags: COMPATIBILITY_FLAGS,
 					entrypoint: PROD_ENTRYPOINT,
 					// Cloudflare Access guards every path but /webhooks/plaid.
 					workersDev: false,
@@ -122,7 +117,6 @@ export default defineConfig((ctx) => {
 				worker: {
 					name: "tally",
 					compatibilityDate: COMPATIBILITY_DATE,
-					compatibilityFlags: COMPATIBILITY_FLAGS,
 					entrypoint: ENTRYPOINT,
 					env: {
 						DEMO: bindings.text<string>("true"),

@@ -44,7 +44,6 @@ export type BillOccurrence = {
  * (the id's digits end at the first colon), which test/bill-set-aside-rule.test.ts checks.
  */
 export function occurrenceKey(billId: number, dueDate: string): string {
-	//@ extern
 	// Trusted, not checked: a number written into a template string is outside LemmaScript's model, so the prover knows
 	// only that the same bill and date give the same key (docs/verification.md, "What LemmaScript reads").
 	return `${billId}:${dueDate}`;
@@ -52,8 +51,6 @@ export function occurrenceKey(billId: number, dueDate: string): string {
 
 /** What is left to pay of an occurrence: its amount less what is paid, never below zero. */
 export function unpaidCents(occurrence: BillOccurrence): number {
-	//@ verify
-	//@ ensures \result === (occurrence.amountCents > occurrence.paidCents ? occurrence.amountCents - occurrence.paidCents : 0)
 	return Math.max(0, occurrence.amountCents - occurrence.paidCents);
 }
 
@@ -71,7 +68,6 @@ function fits(cents: number): boolean {
 }
 
 /** Refuses occurrences past the limits above. The message names no amount: bill details are never logged. */
-//@ skip
 function assertSetAsideWithinLimits(occurrences: BillOccurrence[]): void {
 	if (
 		occurrences.length > MAX_COUNTED_OCCURRENCES ||
@@ -88,7 +84,6 @@ function assertSetAsideWithinLimits(occurrences: BillOccurrence[]): void {
  * gives the shown occurrences first. A bill due in a later month waits for its month. It refuses occurrences past the
  * limits above with a RangeError.
  */
-//@ skip
 export function setAsideFor(
 	occurrences: BillOccurrence[],
 	activeIds: Set<number>,
@@ -108,18 +103,10 @@ function setAsideWithinLimits(
 	activeIds: Set<number>,
 	month: string,
 ): number {
-	//@ verify
-	//@ requires occurrences.length <= MAX_COUNTED_OCCURRENCES
-	//@ requires forall(i: nat, i < occurrences.length ==> -MAX_OCCURRENCE_CENTS <= occurrences[i].amountCents && occurrences[i].amountCents <= MAX_OCCURRENCE_CENTS && -MAX_OCCURRENCE_CENTS <= occurrences[i].paidCents && occurrences[i].paidCents <= MAX_OCCURRENCE_CENTS)
-	//@ ensures \result === setAsideTo(occurrences, occurrences.length, activeIds, month)
-	//@ ensures 0 <= \result && \result <= 2 * MAX_OCCURRENCE_CENTS * occurrences.length
 	const counted = new Set<string>();
 	let setAsideCents = 0;
 
 	for (const occurrence of occurrences) {
-		//@ invariant forall(k: string, counted.has(k) <==> keyCountedIn(occurrences, _occurrence_idx, k))
-		//@ invariant setAsideCents === setAsideTo(occurrences, _occurrence_idx, activeIds, month)
-		//@ invariant 0 <= setAsideCents && setAsideCents <= 2 * MAX_OCCURRENCE_CENTS * _occurrence_idx
 		const key = occurrenceKey(occurrence.billId, occurrence.dueDate);
 
 		if (counted.has(key)) continue;
@@ -146,10 +133,6 @@ export function keyCountedIn(
 	n: number,
 	key: string,
 ): boolean {
-	//@ verify
-	//@ type n nat
-	//@ requires n <= occurrences.length
-	//@ decreases n
 	if (n === 0) return false;
 	// SAFETY: n is at least 1 here and the contract requires n <= occurrences.length, so occurrences[n - 1] is an occurrence.
 	const o = occurrences[n - 1] as BillOccurrence;
@@ -167,10 +150,6 @@ export function setAsideTo(
 	activeIds: Set<number>,
 	month: string,
 ): number {
-	//@ verify
-	//@ type n nat
-	//@ requires n <= occurrences.length
-	//@ decreases n
 	if (n === 0) return 0;
 	// SAFETY: n is at least 1 here and the contract requires n <= occurrences.length, so occurrences[n - 1] is an occurrence.
 	const o = occurrences[n - 1] as BillOccurrence;

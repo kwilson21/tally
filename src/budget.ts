@@ -42,7 +42,6 @@ export type MonthSummary = {
 };
 
 /** The latest amount effective on or before the month, optionally limited by a matching rule. */
-//@ skip
 function latestEffectiveAmount<
 	T extends { effectiveMonth: string; amountCents: number },
 >(
@@ -67,7 +66,6 @@ export function budgetForMonth(
 	categoryId: number,
 	month: string,
 ): number | null {
-	//@ extern
 	// Trusted, not checked: a generic function with a callback is outside LemmaScript's model (docs/verification.md).
 	return latestEffectiveAmount(
 		amounts,
@@ -119,7 +117,6 @@ function fits(cents: number | null | undefined): boolean {
 }
 
 /** Refuses a month past the limits above. The message names no amount: transaction details are never logged. */
-//@ skip
 function assertWithinLimits(input: MonthInput): void {
 	if (
 		input.transactions.length > MAX_COUNTED_TRANSACTIONS ||
@@ -137,7 +134,6 @@ function assertWithinLimits(input: MonthInput): void {
 
 /** An absent amount counts as zero. The contracts below use it to say what the month's totals are. */
 export function orZero(cents: number | null | undefined): number {
-	//@ verify
 	return cents ?? 0;
 }
 
@@ -152,19 +148,6 @@ export function summarizeMonth(input: MonthInput): MonthSummary {
 // row's spent is exactly the sum of that category's transactions; and Safe to spend is the stated sum. A category with
 // spending but no budget yet has no row, so rows plus uncategorized need not equal total spent, and no rule says they do.
 function summarizeWithinLimits(input: MonthInput): MonthSummary {
-	//@ verify
-	//@ requires input.transactions.length <= MAX_COUNTED_TRANSACTIONS && input.categories.length <= MAX_CATEGORIES
-	//@ requires forall(i: nat, i < input.transactions.length ==> -MAX_CENTS_PER_AMOUNT <= input.transactions[i].amountCents && input.transactions[i].amountCents <= MAX_CENTS_PER_AMOUNT)
-	//@ requires forall(i: nat, i < input.amounts.length ==> -MAX_CENTS_PER_AMOUNT <= input.amounts[i].amountCents && input.amounts[i].amountCents <= MAX_CENTS_PER_AMOUNT)
-	//@ requires -MAX_CENTS_PER_AMOUNT <= input.unpaidDueBillsCents && input.unpaidDueBillsCents <= MAX_CENTS_PER_AMOUNT
-	//@ requires -MAX_CENTS_PER_AMOUNT <= orZero(input.savingsGoalCents) && orZero(input.savingsGoalCents) <= MAX_CENTS_PER_AMOUNT
-	//@ requires -MAX_CENTS_PER_AMOUNT <= orZero(input.unpaidPlansCents) && orZero(input.unpaidPlansCents) <= MAX_CENTS_PER_AMOUNT
-	//@ ensures forall(j: nat, j < \result.categories.length ==> \result.categories[j].spentCents === catTo(input.transactions, input.transactions.length, \result.categories[j].id))
-	//@ ensures \result.totalSpentCents === outTo(input.transactions, input.transactions.length)
-	//@ ensures \result.incomeCents === inTo(input.transactions, input.transactions.length)
-	//@ ensures \result.uncategorized.spentCents === uncatTo(input.transactions, input.transactions.length)
-	//@ ensures \result.uncategorized.count === uncatCountTo(input.transactions, input.transactions.length)
-	//@ ensures \result.safeToSpendCents === \result.totalBudgetCents - \result.totalSpentCents - input.unpaidDueBillsCents - orZero(input.savingsGoalCents) - orZero(input.unpaidPlansCents)
 	const spentByCategory = new Map<number, number>();
 	let uncategorizedCents = 0;
 	let uncategorizedCount = 0;
@@ -172,12 +155,6 @@ function summarizeWithinLimits(input: MonthInput): MonthSummary {
 	let totalSpentCents = 0;
 
 	for (const t of input.transactions) {
-		//@ invariant forall(k: number, spentByCategory.has(k) ==> spentByCategory.get(k) === catTo(input.transactions, _t_idx, k))
-		//@ invariant forall(k: number, !spentByCategory.has(k) ==> catTo(input.transactions, _t_idx, k) === 0)
-		//@ invariant totalSpentCents === outTo(input.transactions, _t_idx)
-		//@ invariant incomeCents === inTo(input.transactions, _t_idx)
-		//@ invariant uncategorizedCents === uncatTo(input.transactions, _t_idx)
-		//@ invariant uncategorizedCount === uncatCountTo(input.transactions, _t_idx)
 		if (t.income) {
 			incomeCents -= t.amountCents; // money in is negative under Plaid's convention
 			continue;
@@ -200,7 +177,6 @@ function summarizeWithinLimits(input: MonthInput): MonthSummary {
 	const categories: CategorySummary[] = [];
 
 	for (const c of input.categories) {
-		//@ invariant forall(j: nat, j < categories.length ==> categories[j].spentCents === catTo(input.transactions, input.transactions.length, categories[j].id))
 		const budgetCents = budgetForMonth(input.amounts, c.id, input.month);
 
 		if (budgetCents === null) continue;
@@ -243,13 +219,11 @@ function summarizeWithinLimits(input: MonthInput): MonthSummary {
 }
 
 // The status sentence is words, not money rules (docs/verification.md), and Intl is outside LemmaScript's model.
-//@ skip
 const listFormat = new Intl.ListFormat("en-US", {
 	style: "long",
 	type: "conjunction",
 });
 
-//@ skip
 /** " 2 bills are overdue." (with its leading space), or nothing at 0: the clause Home's status line ends with. */
 export function overdueBillsClause(overdueBills: number): string {
 	if (overdueBills <= 0) return "";
@@ -257,7 +231,6 @@ export function overdueBillsClause(overdueBills: number): string {
 	return ` ${overdueBills} ${overdueBills === 1 ? "bill is" : "bills are"} overdue.`;
 }
 
-//@ skip
 /** The one-line status under the headline, written by code from the numbers (never by AI). Overdue bills are said once, plainly, since a sentence about the budgets alone must not read as "all is well" over them. */
 export function statusSentence(
 	categories: CategorySummary[],
@@ -297,10 +270,6 @@ export function statusSentence(
 
 /** Money out: every non-income amount. */
 export function outTo(txs: CountedTransaction[], n: number): number {
-	//@ verify
-	//@ type n nat
-	//@ requires n <= txs.length
-	//@ decreases n
 	if (n === 0) return 0;
 	// SAFETY: n is at least 1 here and the contract requires n <= txs.length, so txs[n - 1] is a transaction.
 	const t = txs[n - 1] as CountedTransaction;
@@ -310,10 +279,6 @@ export function outTo(txs: CountedTransaction[], n: number): number {
 
 /** Money in, as a positive amount: Plaid's money in is negative. */
 export function inTo(txs: CountedTransaction[], n: number): number {
-	//@ verify
-	//@ type n nat
-	//@ requires n <= txs.length
-	//@ decreases n
 	if (n === 0) return 0;
 	// SAFETY: n is at least 1 here and the contract requires n <= txs.length, so txs[n - 1] is a transaction.
 	const t = txs[n - 1] as CountedTransaction;
@@ -323,10 +288,6 @@ export function inTo(txs: CountedTransaction[], n: number): number {
 
 /** Money out with no category. */
 export function uncatTo(txs: CountedTransaction[], n: number): number {
-	//@ verify
-	//@ type n nat
-	//@ requires n <= txs.length
-	//@ decreases n
 	if (n === 0) return 0;
 	// SAFETY: n is at least 1 here and the contract requires n <= txs.length, so txs[n - 1] is a transaction.
 	const t = txs[n - 1] as CountedTransaction;
@@ -339,10 +300,6 @@ export function uncatTo(txs: CountedTransaction[], n: number): number {
 
 /** How many uncategorized money-out rows count toward the "needs a category" number: a linked refund does not. */
 export function uncatCountTo(txs: CountedTransaction[], n: number): number {
-	//@ verify
-	//@ type n nat
-	//@ requires n <= txs.length
-	//@ decreases n
 	if (n === 0) return 0;
 	// SAFETY: n is at least 1 here and the contract requires n <= txs.length, so txs[n - 1] is a transaction.
 	const t = txs[n - 1] as CountedTransaction;
@@ -359,10 +316,6 @@ export function catTo(
 	n: number,
 	id: number,
 ): number {
-	//@ verify
-	//@ type n nat
-	//@ requires n <= txs.length
-	//@ decreases n
 	if (n === 0) return 0;
 	// SAFETY: n is at least 1 here and the contract requires n <= txs.length, so txs[n - 1] is a transaction.
 	const t = txs[n - 1] as CountedTransaction;

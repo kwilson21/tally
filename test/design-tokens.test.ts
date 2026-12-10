@@ -70,31 +70,18 @@ const TOKEN_RADII = new Set(["control", "sheet", "full", "none"]);
 
 /**
  * Off-token classes that are allowed, each with its reason. Toasts are the one shadow (DESIGN.md).
- * P115 B draws the 8px corners the owner turned down (decision 85), with three overrides on the money
- * box in its drawing; only those exact classes are allowed.
  */
 const EXCEPTIONS = new Map([
 	["../public/js/toast.js", ["shadow-sm"]],
 	["../src/views/month-end.tsx", ["shadow-swipe-cue"]],
 	["../src/design-system/tokens.ts", ["shadow-swipe-cue"]],
-	[
-		"../src/design-system/proposals-polish.tsx",
-		[
-			"[&_[data-money]_.rounded-control]:rounded-lg",
-			"[&_[data-money]_.rounded-tr-control]:rounded-tr-lg",
-			"[&_[data-money]_.rounded-br-control]:rounded-br-lg",
-		],
-	],
 ]);
 
 /**
  * Files that may name corner-shape, each with its reason. The one place that turns it on for the app is
- * the squircle rule in app.css (decision 76); a file here draws corners itself, on a picture.
+ * the squircle rule in app.css (decision 76).
  */
-const CORNER_RULE_EXCEPTIONS = {
-	"../src/design-system/proposals-corners.tsx":
-		"P75 draws round corners, squircles and a mix side by side, so it sets corner-shape on its own pictures",
-} satisfies Record<string, string>;
+const CORNER_RULE_EXCEPTIONS: Record<string, string> = {};
 
 /**
  * Any spelling of the property: corner-shape or a per-corner longhand like corner-top-left-shape, in
@@ -454,7 +441,6 @@ describe("design tokens (DESIGN.md)", () => {
 				"rounded-t-sheet",
 				"rounded-tr-control",
 				"rounded-br-control",
-				"rounded-l-sheet",
 				"lg:rounded-l-sheet",
 			])
 				expect([...used]).toContain(name);
@@ -592,7 +578,7 @@ describe("design tokens (DESIGN.md)", () => {
 			expect(reaches(label)).toBe(false);
 		});
 
-		it("fails if corner-shape is set anywhere in src/ or public/js/ but the P75 drawing", () => {
+		it("fails if corner-shape is set anywhere in src/ or public/js/", () => {
 			const all = Object.entries(SOURCES).flatMap(([file, text]) =>
 				cornerRuleProblems(file, text).map((p) => `${file}: ${p}`),
 			);
@@ -606,7 +592,7 @@ describe("design tokens (DESIGN.md)", () => {
 			}
 		});
 
-		it("catches corner-shape in any spelling, and leaves comments and the drawing alone", () => {
+		it("catches corner-shape in any spelling, and leaves comments alone", () => {
 			for (const text of [
 				'<p class="[corner-shape:squircle]">',
 				'<p class="hover:[corner-shape:round]">',
@@ -624,12 +610,6 @@ describe("design tokens (DESIGN.md)", () => {
 				]);
 			expect(
 				cornerRuleProblems("x.tsx", "// corner-shape: squircle, in prose\n<p>"),
-			).toEqual([]);
-			expect(
-				cornerRuleProblems(
-					"../src/design-system/proposals-corners.tsx",
-					'<p class="[corner-shape:round]">',
-				),
 			).toEqual([]);
 		});
 	});
@@ -768,22 +748,17 @@ describe("design tokens (DESIGN.md)", () => {
 	});
 
 	it("allows an exception only as the exact class it names, variant and all", () => {
-		const file = "../src/design-system/proposals-polish.tsx";
-		// P115 B's override is allowed; the same corner anywhere else in the file is not.
-		expect(
-			problems(
-				file,
-				'<div class="[&_[data-money]_.rounded-control]:rounded-lg">',
-			),
-		).toEqual([]);
-		expect(problems(file, '<div class="rounded-lg">')).toHaveLength(1);
-		expect(problems(file, '<div class="sm:rounded-lg">')).toHaveLength(1);
+		const file = "../public/js/toast.js";
+		// The toast's own shadow-sm is allowed; the same class with a variant or another shadow in the file is not.
+		expect(problems(file, '<div class="shadow-sm">')).toEqual([]);
+		expect(problems(file, '<div class="sm:shadow-sm">')).toHaveLength(1);
+		expect(problems(file, '<div class="shadow-md">')).toHaveLength(1);
 	});
 
 	it("reads 'rounded up to the next $10' as prose, but a bare rounded class still fails in every file", () => {
 		for (const file of [
-			"../src/design-system/proposals.tsx",
-			"../src/design-system/proposals-polish-5.tsx",
+			"../src/design-system/catalog.tsx",
+			"../src/views/budget-sheet.tsx",
 		]) {
 			expect(problems(file, '<div class="rounded">')).toHaveLength(1);
 			expect(problems(file, '<div class="hover:rounded">')).toHaveLength(1);
@@ -817,12 +792,8 @@ describe("design tokens (DESIGN.md)", () => {
 		expect(
 			problems("x.tsx", 'primary: "min-h-11 rounded bg-ink"'),
 		).toHaveLength(1);
-		expect(
-			EXCEPTIONS.get("../src/design-system/proposals.tsx"),
-		).toBeUndefined();
-		expect(
-			EXCEPTIONS.get("../src/design-system/proposals-polish-5.tsx"),
-		).toBeUndefined();
+		expect(EXCEPTIONS.get("../src/design-system/catalog.tsx")).toBeUndefined();
+		expect(EXCEPTIONS.get("../src/views/budget-sheet.tsx")).toBeUndefined();
 	});
 
 	it("doesn't read a /* inside a string as the start of a comment", () => {

@@ -1,7 +1,7 @@
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { MAX_CENTS_PER_AMOUNT } from "../budget";
-import { isRealDate } from "../dates";
+import { daysInMonth, isRealDate } from "../dates";
 import { transactions } from "../db/schema";
 import { numberOf } from "../edge-kinds";
 import { CASH_MERCHANT_MAX, NOTE_MAX } from "../limits";
@@ -19,7 +19,13 @@ export type CashErrors = Partial<Record<keyof CashValues, string>>;
 
 /** The earliest date a cash entry can have: ten years before the household's today. */
 function earliestCashDate(today: string) {
-	return Temporal.PlainDate.from(today).subtract({ years: 10 }).toString();
+	const year = Number(today.slice(0, 4)) - 10;
+	const month = today.slice(5, 7);
+	const targetYear = String(year).padStart(4, "0");
+	const maxDay = daysInMonth(`${targetYear}-${month}`);
+	const day = Math.min(Number(today.slice(8, 10)), maxDay);
+
+	return `${targetYear}-${month}-${String(day).padStart(2, "0")}`;
 }
 
 /** A cash entry's date and amount, as Add cash and the edit panel both check them. */

@@ -23,12 +23,19 @@ export const DEFAULT_TIME_ZONE = "America/New_York";
 
 function dateIn(timeZone: string, now: Date): string | null {
 	try {
-		return Temporal.Instant.fromEpochMilliseconds(now.getTime())
-			.toZonedDateTimeISO(timeZone)
-			.toPlainDate()
-			.toString();
+		const parts = new Intl.DateTimeFormat("en-CA", {
+			timeZone,
+			year: "numeric",
+			month: "2-digit",
+			day: "2-digit",
+		}).formatToParts(now);
+		const year = parts.find((p) => p.type === "year")?.value ?? "";
+		const month = parts.find((p) => p.type === "month")?.value ?? "";
+		const day = parts.find((p) => p.type === "day")?.value ?? "";
+
+		return `${year.padStart(4, "0")}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
 	} catch {
-		// Temporal throws a RangeError for a time zone it doesn't know.
+		// Intl.DateTimeFormat throws a RangeError for a time zone it doesn't know.
 		return null;
 	}
 }
@@ -92,12 +99,24 @@ export function monthName(month: string): string {
  * keeps four digits ("0100-01", 1 → "0099-12").
  */
 export function monthsBefore(month: string, n: number): string {
-	return Temporal.PlainYearMonth.from(month).subtract({ months: n }).toString();
+	const year = Number(month.slice(0, 4));
+	const monthIndex = Number(month.slice(5, 7)) - 1;
+	const total = year * 12 + monthIndex - n;
+	const nextYear = Math.floor(total / 12);
+	const nextMonth = (((total % 12) + 12) % 12) + 1;
+
+	return `${String(nextYear).padStart(4, "0")}-${String(nextMonth).padStart(2, "0")}`;
 }
 
 /** How many days 'YYYY-MM' has (28 to 31; leap years counted). */
 export function daysInMonth(month: string): number {
-	return Temporal.PlainYearMonth.from(month).daysInMonth;
+	const year = Number(month.slice(0, 4));
+	const m = Number(month.slice(5, 7));
+	// setUTCFullYear, not Date.UTC: Date.UTC reads a year below 100 as 19xx.
+	const d = new Date(0);
+	d.setUTCFullYear(year, m, 0);
+
+	return d.getUTCDate();
 }
 
 /** True for exactly 'YYYY-MM' with a month from 01 to 12. Only ASCII digits, so no spaces or trailing text. */
@@ -175,7 +194,7 @@ export const dateOfDayNumber = (day: number) =>
 
 /** The calendar date `days` days before a YYYY-MM-DD date (calendar arithmetic only, no time zones). */
 export function daysBefore(date: string, days: number): string {
-	return Temporal.PlainDate.from(date).subtract({ days }).toString();
+	return dateOfDayNumber(dayNumber(date) - days);
 }
 
 /** "September", or "December 2025" when it isn't this year. */

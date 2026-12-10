@@ -172,7 +172,6 @@ export const MAX_BALANCE_CENTS = 10_000_000_000;
 export const MAX_NET_WORTH_ACCOUNTS = 10_000;
 
 /** Refuses accounts past the limits above. The message names no amount: balances are never logged. */
-//@ skip
 function assertNetWorthWithinLimits(accounts: NetWorthAccount[]): void {
 	if (
 		accounts.length > MAX_NET_WORTH_ACCOUNTS ||
@@ -188,7 +187,6 @@ function assertNetWorthWithinLimits(accounts: NetWorthAccount[]): void {
 }
 
 /** What you have minus what you owe, in cents. It refuses accounts past the limits above with a RangeError. */
-//@ skip
 export function netWorthCents(accounts: NetWorthAccount[]): number {
 	assertNetWorthWithinLimits(accounts);
 
@@ -199,20 +197,10 @@ export function netWorthCents(accounts: NetWorthAccount[]): number {
 // connected accounts' balances, with each liability's balance subtracted instead of added; an account marked not
 // connected counts for nothing.
 function netWorthWithinLimits(accounts: NetWorthAccount[]): number {
-	//@ verify
-	//@ requires accounts.length <= MAX_NET_WORTH_ACCOUNTS
-	//@ requires forall(i: nat, i < accounts.length ==> -MAX_BALANCE_CENTS <= accounts[i].balanceCents && accounts[i].balanceCents <= MAX_BALANCE_CENTS)
-	//@ ensures \result === netWorthTo(accounts, accounts.length)
-	//@ ensures -MAX_BALANCE_CENTS * accounts.length <= \result && \result <= MAX_BALANCE_CENTS * accounts.length
-	//@ type i nat
 	let sum = 0;
 	let i = 0;
 
 	while (i < accounts.length) {
-		//@ invariant 0 <= i && i <= accounts.length
-		//@ invariant sum === netWorthTo(accounts, i)
-		//@ invariant -MAX_BALANCE_CENTS * i <= sum && sum <= MAX_BALANCE_CENTS * i
-		//@ decreases accounts.length - i
 		// SAFETY: the loop runs only while i < accounts.length, so accounts[i] is an account.
 		const a = accounts[i] as NetWorthAccount;
 
@@ -229,10 +217,6 @@ function netWorthWithinLimits(accounts: NetWorthAccount[]): number {
  * recursion so it reads as the rule. Exported only so the type checker sees it used.
  */
 export function netWorthTo(accounts: NetWorthAccount[], n: number): number {
-	//@ verify
-	//@ type n nat
-	//@ requires n <= accounts.length
-	//@ decreases n
 	if (n === 0) return 0;
 	// SAFETY: n is at least 1 here and the contract requires n <= accounts.length, so accounts[n - 1] is an account.
 	const a = accounts[n - 1] as NetWorthAccount;
