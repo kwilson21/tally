@@ -1,7 +1,6 @@
 /** @jsxImportSource hono/jsx */
 import { describe, expect, it } from "vitest";
-import type { AnyStateMachine } from "xstate";
-import { setup } from "xstate";
+import { type AnyStateMachine, defineMachine } from "../src/machines/next";
 import {
 	PLAID_CONNECTION_LABELS,
 	PLAID_CONNECTION_MOVE_GROUPS,
@@ -198,7 +197,7 @@ describe("MachineTable", () => {
 	});
 
 	it("throws for an event in two groups, an event in no group, and a group event the machine does not have", () => {
-		const machine = setup({}).createMachine({
+		const machine = defineMachine({
 			id: "tiny",
 			initial: "a",
 			states: {

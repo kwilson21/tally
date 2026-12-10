@@ -1,4 +1,4 @@
-import type { AnyStateMachine } from "xstate";
+import type { AnyStateMachine } from "./next";
 
 /** One arrow of a machine: the event that moves it, where from and to, and the plain words for it. */
 export type Edge = { from: string; to: string; event: string; words: string };

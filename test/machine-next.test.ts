@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { setup } from "xstate";
-import { next } from "../src/machines/next";
+import { defineMachine, next } from "../src/machines/next";
 
 // A small machine with one state that handles only some events, one final state,
 // and a self-loop. Its only job is to exercise the helper's rules.
-const doorMachine = setup({}).createMachine({
+const doorMachine = defineMachine({
 	id: "door",
 	initial: "closed",
 	states: {
@@ -60,7 +59,7 @@ describe("next (machine helper)", () => {
 	// The helper rebuilds the snapshot with the machine's default context, so a guard reads
 	// that default, and these two machines differ only in it.
 	const gatedDoor = (locked: boolean) =>
-		setup({}).createMachine({
+		defineMachine({
 			id: "gatedDoor",
 			initial: "closed",
 			context: { locked },

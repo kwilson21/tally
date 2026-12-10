@@ -1,6 +1,6 @@
-import { setup } from "xstate";
 // Type-only: erased at build time, so this machine never pulls in the Drizzle runtime.
 import type { MERCHANT_STATUS_VALUES } from "../db/schema";
+import { defineMachine } from "./next";
 
 /**
  * The name Tally suggests for a bank's text ("AMZN Mktp US*2K4" becomes "Amazon"), in plain words:
@@ -24,7 +24,7 @@ import type { MERCHANT_STATUS_VALUES } from "../db/schema";
  * src/plaid/sync.ts); this machine is the one place the rule is stated, and test/suggestion-machines.test.ts runs
  * the store functions against it.
  */
-export const merchantSuggestionMachine = setup({}).createMachine({
+export const merchantSuggestionMachine = defineMachine({
 	id: "merchant-suggestion",
 	initial: "none",
 	states: {

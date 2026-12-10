@@ -1,4 +1,4 @@
-import { setup } from "xstate";
+import { defineMachine } from "./next";
 
 /**
  * The state of a transaction's "what it was" note (decision 172), as an XState v6 machine. Its states are the
@@ -33,7 +33,7 @@ import { setup } from "xstate";
  *   written           -      -      -       -       -      -       -       emptied  -
  *   dismissed         -      -      -       -       -      -       written -        -
  */
-export const noteStateMachine = setup({}).createMachine({
+export const noteStateMachine = defineMachine({
 	id: "note_state",
 	initial: "unasked",
 	states: {

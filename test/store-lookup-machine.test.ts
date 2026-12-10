@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { transition } from "xstate";
-import { next } from "../src/machines/next";
+import { next, transition } from "../src/machines/next";
 import {
 	STORE_LOOKUP_ROWS,
 	STORE_LOOKUP_STATUS_VALUES,
@@ -46,14 +45,12 @@ const attemptsAt = (attempts: number) => ({ attempts });
  * after it. Unlike next(), this sees the context a transition assigns, so a change to attempts fails a test.
  */
 function move(state: string, attempts: number, event: string) {
-	const current = storeLookupMachine.resolveState({
-		value: state,
-		context: { attempts },
-	});
+	const after = transition(storeLookupMachine, state, event, { attempts });
+	if (!after) {
+		throw new Error(`Refused transition: ${state} + ${event}`);
+	}
 
-	const [after] = transition(storeLookupMachine, current, { type: event });
-
-	return { state: String(after.value), attempts: after.context.attempts };
+	return { state: after.value, attempts: after.context.attempts };
 }
 
 describe("store lookup machine: the listed moves", () => {

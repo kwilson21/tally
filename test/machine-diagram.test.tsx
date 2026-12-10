@@ -1,6 +1,5 @@
 /** @jsxImportSource hono/jsx */
 import { describe, expect, it } from "vitest";
-import type { AnyStateMachine } from "xstate";
 import {
 	CATEGORY_SUGGESTION_LABELS,
 	categorySuggestionMachine,
@@ -14,6 +13,7 @@ import {
 	MERCHANT_SUGGESTION_LABELS,
 	merchantSuggestionMachine,
 } from "../src/machines/merchant-suggestion";
+import type { AnyStateMachine } from "../src/machines/next";
 import {
 	PLAID_LEASE_LABELS,
 	plaidLeaseMachine,

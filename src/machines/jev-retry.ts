@@ -1,4 +1,4 @@
-import { setup } from "xstate";
+import { defineMachine } from "./next";
 
 // The retry of one transaction's Jev question (decision 182, #864). A row Jev fails on JEV_ATTEMPT_CAP times in a row
 // gives up: the sorting run leaves it out until a person asks again, or the row's bank text, name, amount or account
@@ -29,7 +29,7 @@ const initialContext: JevRetryContext = {
 	answered: false,
 };
 
-export const jevRetry = setup({}).createMachine({
+export const jevRetry = defineMachine({
 	id: "jevRetry",
 	initial: "waiting",
 	context: initialContext,

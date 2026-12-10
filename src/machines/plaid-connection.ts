@@ -1,4 +1,4 @@
-import { setup } from "xstate";
+import { defineMachine } from "./next";
 
 // The state of one bank connection (a plaid_items row). The store in src/plaid/item-store.ts derives the state from
 // the row's status and its two attention flags, asks this machine, through next(), what an event does, and writes
@@ -29,7 +29,7 @@ import { setup } from "xstate";
 //   disconnected                   the bank was removed. This state is final: no event moves it, and its token is gone.
 //
 // Each flagged state is a row that needs attention; the reminder email and Fix connection follow from that.
-export const plaidConnectionMachine = setup({}).createMachine({
+export const plaidConnectionMachine = defineMachine({
 	id: "plaidConnection",
 	initial: "ok",
 	states: {
