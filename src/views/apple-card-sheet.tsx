@@ -72,7 +72,7 @@ export function AppleCardSheet({
 				class="mt-4 flex flex-col gap-4 border-t border-rule pt-4"
 				hx-post="/accounts/apple-card"
 				hx-encoding="multipart/form-data"
-				hx-disable="findAll button[type=submit]"
+				hx-disabled-elt="find button[type=submit]"
 				hx-indicator={`#${id}-upload`}
 				hx-target="#accounts-summary"
 				hx-select="#accounts-summary"

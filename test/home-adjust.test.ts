@@ -48,7 +48,7 @@ describe("Home day to day", () => {
 	it("offers Adjust beside the Budget heading, swapping Home in place", async () => {
 		const { html } = await get("/");
 		expect(html).toMatch(
-			/<a href="\/\?adjust=1"[^>]*id="adjust-link"[^>]*hx-get="\/\?adjust=1"[^>]*hx-target="#home"[^>]*hx-select="#page"[^>]*hx-swap="innerHTML"[^>]*hx-sync="body:queue all"/,
+			/<a href="\/\?adjust=1"[^>]*id="adjust-link"[^>]*hx-get="\/\?adjust=1"[^>]*hx-target="#home"[^>]*hx-select="#page"[^>]*hx-swap="morph:innerHTML"[^>]*hx-sync="body:queue all"/,
 		);
 		expect(html).toContain('Adjust<span class="sr-only"> budgets</span>');
 		expect(html).not.toContain("/nudge/");
@@ -73,7 +73,7 @@ describe("GET /?adjust=1", () => {
 		);
 		// A queued tap swaps into #home, which is never replaced, so it can't land on a page that's gone.
 		expect(html).toMatch(
-			/<form method="post" action="\/budget\/1\/nudge\/down" hx-post="\/budget\/1\/nudge\/down"[^>]*hx-target="#home"[^>]*hx-select="#page"[^>]*hx-swap="innerHTML"[^>]*hx-sync="body:queue all"/,
+			/<form method="post" action="\/budget\/1\/nudge\/down" hx-post="\/budget\/1\/nudge\/down"[^>]*hx-target="#home"[^>]*hx-select="#page"[^>]*hx-swap="morph:innerHTML"[^>]*hx-sync="body:queue all"/,
 		);
 		expect(html).toMatch(/<div id="home"><div id="page">/);
 		expect(html).toContain('aria-label="Lower Groceries to $940"');

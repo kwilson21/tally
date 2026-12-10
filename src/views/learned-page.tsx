@@ -83,7 +83,7 @@ export function LearnedPage({
 												method="post"
 												action="/settings/learned/change"
 												hx-post="/settings/learned/change"
-												hx-disable="findAll button[type=submit]"
+												hx-disabled-elt="find button[type=submit]"
 												hx-target={`#${id}`}
 												hx-select={`#${id}`}
 												hx-swap="outerHTML"
@@ -146,7 +146,7 @@ export function LearnedPage({
 									method="post"
 									action="/settings/learned/forget"
 									hx-post="/settings/learned/forget"
-									hx-disable="findAll button[type=submit]"
+									hx-disabled-elt="find button[type=submit]"
 									hx-target={`#${id}`}
 									hx-select={`#${id}`}
 									hx-swap="outerHTML"

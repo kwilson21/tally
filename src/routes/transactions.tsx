@@ -783,7 +783,7 @@ async function renderList(
 							: "input delay:300ms, submit"
 					}
 					// The newest request replaces any in flight, so results always match the controls.
-					hx-sync="replace"
+					hx-sync="this:replace"
 					hx-target="#results"
 					hx-select="#results > *"
 					hx-select-oob={`#needs-count:innerHTML, ${LIST_OOB}`}
@@ -1822,7 +1822,7 @@ function savedCloseAttrs(back: string, id: number, savedAt: number) {
 	return {
 		...listCloseAttrs(back, id),
 		"hx-get": `${withFocus(back, id)}&saved=${id}&saved-at=${savedAt}`,
-		"hx-swap": "outerMorph",
+		"hx-swap": "morph:outerHTML",
 	} satisfies Record<string, string>;
 }
 

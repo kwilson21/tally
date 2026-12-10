@@ -41,10 +41,9 @@ export const SELECT_ALL_LINK_ID = "select-all-link";
  * What a reply refreshes in the bar: the live count and both actions, the Select all link (its wrapper
  * stays in place, so a count can bring the link back), the limit and the line for ticks not on this
  * page. Out of band, a list change adds the list's own parts to this (LIST_OOB in the transactions route).
- * The Select all wrapper says settle:0, since its link's id inside would make htmx wait a tick before the swap (#438).
  */
 export const SELECTION_BAR_OOB =
-	"#selected-count:innerHTML, #set-category-selection:outerHTML, #exclude-selection:outerHTML, #select-all-page:outerHTML settle:0, #selection-limit:outerHTML, #not-on-page:outerHTML";
+	"#selected-count:innerHTML, #set-category-selection:outerHTML, #exclude-selection:outerHTML, #select-all-page:outerHTML, #selection-limit:outerHTML, #not-on-page:outerHTML";
 
 /**
  * The `focus` value the Select all link asks its reply for: the reply focuses Set category, since
@@ -71,7 +70,7 @@ export const FOCUS_FIRST_TICK = "first-tick";
  */
 export const LIST_LOAD_PAUSE = {
 	"hx-indicator": "#selection-form",
-	"hx-disable": "#set-category-selection, #exclude-selection",
+	"hx-disabled-elt": "#set-category-selection, #exclude-selection",
 };
 
 /**
@@ -290,10 +289,7 @@ export function SelectAllOnPage({
 			id="select-all-page"
 			// A count that draws a link morphs the wrapper, so the link's element survives (a focus or press on it, #455). A count
 			// that draws none swaps the wrapper whole: htmx then restores a focus the link had to the count (SELECT_ALL_LINK_ID).
-			// settle:0 keeps that swap at once, as the list's swap does (#438).
-			hx-swap-oob={
-				oob ? (offer ? "outerMorph" : "outerHTML settle:0") : undefined
-			}
+			hx-swap-oob={oob ? (offer ? "morph" : "outerHTML") : undefined}
 		>
 			<input type="hidden" name="page-ids" value={pageIds.join(",")} />
 			<SelectionFields selection={selection} />

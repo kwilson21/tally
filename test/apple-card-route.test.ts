@@ -288,7 +288,7 @@ describe("Apple Card's upload sheet (#766)", () => {
 			expect(sheet).not.toContain("Upload a file");
 			expect(sheet).toContain('enctype="multipart/form-data"');
 			expect(sheet).toContain('hx-encoding="multipart/form-data"');
-			expect(sheet).toContain("hx-disable=");
+			expect(sheet).toContain("hx-disabled-elt=");
 		});
 
 		it("answers a history restore (Back or Forward) with the whole page, so the nav and the summary come back", async () => {

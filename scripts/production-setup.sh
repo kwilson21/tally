@@ -6,10 +6,9 @@
 set -euo pipefail
 
 MODE=production
-# The Worker and database that cloudflare.config.ts names for this mode. Wrangler does not read that file, so its
-# commands are given the Worker by name; cf's database commands take the database ID.
+# The Worker and database that wrangler.jsonc names for env.production.
 WORKER=tally-production
-DATABASE=97a4d15e-58a4-4067-b74e-6101195c6493
+DATABASE=tally-production
 HOST=tally.thesuperhuman.us
 
 bold() { printf '\n\033[1m%s\033[0m\n' "$1"; }
@@ -86,7 +85,7 @@ step "10. Access AUD tag" \
 
 step "11. Build the database tables" \
 	"Creates Tally's tables in the empty tally-production database. Safe to repeat: finished migrations are skipped." \
-	pnpm exec cf d1 migrations apply "$DATABASE"
+	pnpm exec wrangler d1 migrations apply "$DATABASE" --env "$MODE" --remote
 
 # Optional (decision 149): the keys for notifications on a device. Not required to deploy: until they are set, nothing is drawn or sent.
 # Each value goes straight to put_value, so the private key is never printed. json_field reads $keys (set by push_keys) on stdin:
@@ -129,9 +128,9 @@ deploy_when_ready() {
 		echo "Not deploying: these settings aren't set yet:$missing. Run their steps first."
 		return 1
 	fi
-	# cf prints the migrations still to apply as a JSON list, so an empty list means the tables are built.
-	migrations=$(pnpm exec cf d1 migrations list "$DATABASE") || return 1
-	if [ "$(tr -d '[:space:]' <<<"$migrations")" != "[]" ]; then
+	# wrangler prints "No migrations to apply!" when all migrations are already applied.
+	migrations=$(pnpm exec wrangler d1 migrations list "$DATABASE" --env "$MODE" --remote) || return 1
+	if ! grep -q "No migrations to apply" <<<"$migrations"; then
 		echo "Not deploying: the database tables aren't built yet. Run step 11 first."
 		return 1
 	fi
@@ -144,7 +143,7 @@ deploy_when_ready() {
 		n=$((n + 1))
 	done
 	echo "This deploy is release $release. Afterwards, tag and publish it as README's Versions and releases section says."
-	APP_VERSION="$release $sha" pnpm exec cf deploy --mode "$MODE" --message "$release $sha"
+	pnpm exec wrangler deploy --env "$MODE" --var "APP_VERSION:$release $sha" --message "$release $sha"
 }
 
 step "14. Deploy" \

@@ -205,7 +205,9 @@ describe("OrganizeNewCategoryCard: the short form above Organize's chips", () =>
 	it("shares Organize's request queue, so every submit button on the page is disabled while one Create or Save runs", () => {
 		const html = String(<OrganizeNewCategoryCard {...ORGANIZE} />);
 		expect(html).toContain('hx-sync="#organize-page:drop"');
-		expect(html).toContain('hx-disable="#organize-page button[type=submit]"');
+		expect(html).toContain(
+			'hx-disabled-elt="#organize-page button[type=submit]"',
+		);
 	});
 
 	it("has no No and no Dismiss", () => {
@@ -239,7 +241,7 @@ describe("AskFirst takes the form it answers to", () => {
 
 		expect(html).toContain('hx-target="#categories"');
 		expect(html).toContain('hx-select="#categories"');
-		expect(html).toContain('hx-disable="#categories button[type=submit]"');
+		expect(html).toContain('hx-disabled-elt="#categories button[type=submit]"');
 		expect(html).toContain('hx-sync="#categories:drop"');
 		expect(html).not.toContain("#suggestions-page");
 	});

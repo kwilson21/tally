@@ -119,12 +119,11 @@ const closeSavingsGoalAttrs = {
 
 // Adjust mode (#94): Adjust, Done and each − or + swap Home in place. They share one queue on the
 // body, so rapid taps apply one after another and Done waits for a tap still saving; focus stays on
-// the tapped button by its id. htmx picks a request's target when it's tapped, so they all swap into
-// #home, which is never replaced: a queued request would find the #page it picked already gone.
+// the tapped button by its id. Morphing keeps queued controls in the DOM so htmx 2 runs each queued request.
 const inPlace = {
 	"hx-target": "#home",
 	"hx-select": "#page",
-	"hx-swap": "innerHTML",
+	"hx-swap": "morph:innerHTML",
 	"hx-sync": "body:queue all",
 };
 

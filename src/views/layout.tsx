@@ -70,15 +70,13 @@ export function Layout({
 					content="width=device-width, initial-scale=1, viewport-fit=cover"
 				/>
 				<title>{title}</title>
-				{/* htmx 4 swaps every reply but 204 and 304. A 500 (an unhandled error) must not land in the page, so a sheet keeps what was typed and toast.js says what happened. Every other 4xx and 5xx still swaps: it carries its own message on purpose, such as a field's error (422) or a bank that couldn't be reached (502). defaultTimeout 0 turns htmx's own 60-second timeout off: it aborts a timed-out request exactly as it aborts a replaced one, so toast.js keeps the 60 seconds itself and can tell them apart. */}
+				{/* htmx 2 defaults to swapping only 2xx/3xx; toast.js's htmx:beforeSwap keeps 204, 304, 500, and edge 401/403/503/504 out of the page while still swapping server-rendered 4xx/502 messages (such as a 422 field error or a 502 unreachable bank) unless the source carries data-quiet. timeout: 0 turns htmx's own timeout off so toast.js keeps the 60 seconds itself and can tell a timeout apart from a replaced request; allowEval and includeIndicatorStyles stay false to match Tally's strict CSP. */}
 				<meta
 					name="htmx-config"
 					content={JSON.stringify({
-						noSwap: [204, 304, 500],
-						defaultTimeout: 0,
-						// A morph copies a reply's attributes, which would close a <details> the person opened (the reply
-						// draws it closed). `open` is left as the page has it, so a morph neither closes nor opens one (#661).
-						morphIgnore: ["data-htmx-powered", "open"],
+						timeout: 0,
+						allowEval: false,
+						includeIndicatorStyles: false,
 					})}
 				/>
 				<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
@@ -92,6 +90,7 @@ export function Layout({
 				<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
 				<link rel="stylesheet" href="/assets/app.css" />
 				<script src="/vendor/htmx.min.js" defer></script>
+				<script src="/vendor/idiomorph-ext.min.js" defer></script>
 				<script src="/js/toast.js" defer></script>
 				{/* Makes an open sheet a modal: Escape, Tab stays inside it, the page behind is inert (decision 109). */}
 				<script src="/js/sheet.js" defer></script>
@@ -108,7 +107,7 @@ export function Layout({
 					<script src={src} type="module"></script>
 				))}
 			</head>
-			<body class="min-h-screen pt-[var(--safe-area-top)]">
+			<body hx-ext="morph" class="min-h-screen pt-[var(--safe-area-top)]">
 				<a
 					href="#main"
 					class="sr-only focus:not-sr-only focus:absolute focus:left-[calc(1rem+var(--safe-area-left))] focus:top-[calc(1rem+var(--safe-area-top))] focus:bg-paper focus:p-2"

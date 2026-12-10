@@ -91,7 +91,7 @@ export function MerchantRules({
 						class="mt-3 flex flex-col gap-2 sm:flex-row"
 						hx-get="/settings/rules"
 						hx-trigger="input delay:300ms, submit"
-						hx-sync="replace"
+						hx-sync="this:replace"
 						hx-target={`#${id}-results`}
 						hx-select={`#${id}-results`}
 						hx-select-oob={`#${id}-count:innerHTML`}
@@ -255,7 +255,7 @@ export function NeverSuggestList({
 								method="post"
 								action="/settings/never-suggest/remove"
 								hx-post="/settings/never-suggest/remove"
-								hx-disable="findAll button[type=submit]"
+								hx-disabled-elt="find button[type=submit]"
 								hx-target={`#${target}`}
 								hx-select={`#${target}`}
 								hx-swap="outerHTML"

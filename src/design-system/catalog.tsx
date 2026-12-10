@@ -4548,7 +4548,7 @@ function SuggestionsReview() {
 				]}
 				sentence="One item on Settings' Suggestions screen, one question at a time: its name in the serif (a name given to that one transaction, else the store's) with its bank text, amount and day; the dashed Maybe tag as the question, Tally's guess with a Why?; Yes as the full-width primary; Something else opening in place with no script, open again when its answer is refused; No on income, a transfer or a new category; a quiet Skip. A name Tally guessed says so with the sparkles icon, and a name the bank sent says From your bank. A new category ticks each purchase."
 			>
-				<div hx-ignore class="grid gap-8 md:grid-cols-2">
+				<div hx-disable class="grid gap-8 md:grid-cols-2">
 					{[
 						reviewItems.income,
 						reviewItems.transfer,
@@ -4611,7 +4611,7 @@ function SuggestionsReview() {
 				sentence="The store lookup's line under a Maybe guess Tally made with it: its own row with a small search icon and “From the web: …”, and a quiet “Don't use this” on the row below, named for its store (P146 B, decision 244). It shows only under a guess asked with the line while the switch is on."
 			>
 				<State label="A short line: La Coop">
-					<div class="max-w-md" hx-ignore>
+					<div class="max-w-md" hx-disable>
 						<LookupLine
 							line="Coffee shop in Arlington, VA"
 							store="La Coop"
@@ -4620,7 +4620,7 @@ function SuggestionsReview() {
 					</div>
 				</State>
 				<State label="An 80-character line: Maple Street Hardware (it wraps at 390 and never clips)">
-					<div class="max-w-md" hx-ignore>
+					<div class="max-w-md" hx-disable>
 						<LookupLine
 							line="Independent hardware store and garden store in Takoma Park, Maryland, since 1946"
 							store="Maple Street Hardware"
@@ -4629,7 +4629,7 @@ function SuggestionsReview() {
 					</div>
 				</State>
 				<State label="In the card: Tally's guess with its line, above Yes">
-					<div class="max-w-md" hx-ignore>
+					<div class="max-w-md" hx-disable>
 						<SuggestionCard
 							action="/settings/suggestions"
 							item={
@@ -4647,7 +4647,7 @@ function SuggestionsReview() {
 					</div>
 				</State>
 				<State label="In the edit panel: Tally's guess, then its line, then the button that posts to its own address">
-					<div class="max-w-md" hx-ignore>
+					<div class="max-w-md" hx-disable>
 						<p class="text-sm text-muted">Tally's guess · 88% sure</p>
 						<LookupLine
 							line="Coffee shop in Arlington, VA"
@@ -4679,7 +4679,7 @@ function SuggestionsReview() {
 				]}
 				sentence="A category guess with its three answers in order, and each one does one thing. Yes files the guess. The dashed row says what Tally suggests: when the name is one of the family's categories it is one tap, “Put it in” that category, with no name field; when it is a new name the row opens in place with the name editable, its field labelled “New category name”, and Create and next makes it. Something else chooses one of the family's categories, and when the card has no new row (an existing category, the guess itself, or no name) it also has “Or make a new category”, so a card has one place to make a category. A name typed in both, or a category and a name, saves nothing and asks for one. At the 50-category limit the create is refused in words and Something else stays open."
 			>
-				<div hx-ignore class="grid gap-8 md:grid-cols-2">
+				<div hx-disable class="grid gap-8 md:grid-cols-2">
 					<div class="max-w-md">
 						<SuggestionCard
 							action="/settings/suggestions"
@@ -4756,7 +4756,7 @@ function SuggestionsReview() {
 				components={["AskFirst", "Button", "Icon"]}
 				sentence="The question after a No on income, a transfer or a new category: nothing is kept until Yes, and Not now moves on. The muted check says what the No decided."
 			>
-				<div hx-ignore class="grid gap-8 md:grid-cols-2">
+				<div hx-disable class="grid gap-8 md:grid-cols-2">
 					<div class="max-w-md">
 						<AskFirst
 							action="/settings/suggestions"
@@ -4788,7 +4788,7 @@ function SuggestionsReview() {
 				components={["NeverSuggestList", "EmptyState", "Button"]}
 				sentence="Settings' Never suggest list under Tally's rules: one line per No the family said Yes to, the day of it, and a terracotta Remove that names the line. Empty, it says Tally hasn't been told No yet."
 			>
-				<div hx-ignore class="grid gap-8 md:grid-cols-2">
+				<div hx-disable class="grid gap-8 md:grid-cols-2">
 					<NeverSuggestList
 						rules={[
 							{
@@ -5036,7 +5036,7 @@ const SHEET_FOOTER_SPEC: UseSpecText = {
 	affordance:
 		"Cancel (secondary) and the primary side by side, each half the width and 44px tall, under a rule at the bottom of the sheet. The form above it scrolls; the footer doesn't.",
 	states:
-		"Rest. Busy: the primary shows its busy label and is off while the form posts, as Save does today. The form names it by id in its hx-indicator and hx-disable, since the button sits outside the form. Focus: each button's ring. Hover: the buttons' own.",
+		"Rest. Busy: the primary shows its busy label and is off while the form posts, as Save does today. The form names it by id in its hx-indicator and hx-disabled-elt, since the button sits outside the form. Focus: each button's ring. Hover: the buttons' own.",
 	feedback:
 		"Cancel closes the sheet the way the backdrop does, with focus back on the row it came from. The primary posts the form, and the sheet answers as it does today (a toast and an announcement, or the error in the form).",
 	input:
@@ -9612,7 +9612,7 @@ export function SheetSpecimen() {
 					<ProgressRow {...s.props} />
 				))}
 			</ul>
-			<div hx-ignore="">
+			<div hx-disable="">
 				<BottomSheet
 					labelledBy="ds-sheet-title"
 					closeHref="/design-system#bottom-sheet"
@@ -9682,7 +9682,7 @@ export function LedgerSheetSpecimen() {
 					<ProgressRow {...s.props} />
 				))}
 			</ul>
-			<div hx-ignore="">
+			<div hx-disable="">
 				<BottomSheet
 					labelledBy="ledger-sheet-title"
 					closeHref="/design-system#ledger-form"
@@ -9712,7 +9712,7 @@ export function LedgerSheetSpecimen() {
 						method="post"
 						action="/design-system/ledger-sheet"
 						class="mt-4 flex flex-col gap-5"
-						hx-disable="#ledger-sheet-save"
+						hx-disabled-elt="#ledger-sheet-save"
 						hx-indicator="#ledger-sheet-save"
 					>
 						<LedgerField

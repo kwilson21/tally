@@ -13,11 +13,13 @@ const amount = (cents: number) =>
 	formatCents(cents, { wholeDollars: cents % 100 === 0 });
 
 /** Every form on the Categories page swaps its section in place; without JavaScript it posts normally. */
-export const swap = (url: string, indicator: string) => ({
+export const swap = (url: string, indicator: string, formId?: string) => ({
 	method: "post" as const,
 	action: url,
 	"hx-post": url,
-	"hx-disable": "findAll button[type=submit]",
+	"hx-disabled-elt": formId
+		? `#${formId} button[type=submit]`
+		: "find button[type=submit]",
 	"hx-indicator": `#${indicator}`,
 	"hx-target": "#categories",
 	"hx-select": "#categories",
@@ -26,12 +28,12 @@ export const swap = (url: string, indicator: string) => ({
 
 /**
  * A second submit button in a form that posts somewhere else (Archive, Move): `formaction` without
- * JavaScript, and its own htmx request with it. htmx 4 doesn't inherit hx-target, so it's repeated.
+ * JavaScript, and its own htmx request with it.
  */
 const action = (url: string, formId: string) => ({
 	formaction: url,
 	"hx-post": url,
-	"hx-disable": `#${formId} button[type=submit]`,
+	"hx-disabled-elt": `#${formId} button[type=submit]`,
 	"hx-target": "#categories",
 	"hx-select": "#categories",
 	"hx-swap": "outerHTML",
@@ -130,7 +132,7 @@ export function CategoryRow({
 				<form
 					id={formId}
 					class="flex flex-col gap-4"
-					{...swap(url, `cat-${c.id}-save`)}
+					{...swap(url, `cat-${c.id}-save`, formId)}
 				>
 					<NameField
 						idPrefix={`c${c.id}`}
@@ -233,7 +235,11 @@ export function AddCategoryRow({
 			<form
 				id="new-category-form"
 				class="flex flex-col gap-4 pb-5"
-				{...swap("/settings/categories", "new-category-save")}
+				{...swap(
+					"/settings/categories",
+					"new-category-save",
+					"new-category-form",
+				)}
 			>
 				<NameField
 					idPrefix="new"

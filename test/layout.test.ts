@@ -1,5 +1,6 @@
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import toastSource from "../public/js/toast.js?raw";
 import transactionsRoute from "../src/routes/transactions.tsx?raw";
 import css from "../src/styles/app.css?raw";
 import { BottomSheet } from "../src/views/bottom-sheet";
@@ -39,10 +40,12 @@ describe("app shell", () => {
 		expect(css).not.toContain("--feedback-height");
 	});
 
-	it("loads our CSS and htmx from our own origin", async () => {
+	it("loads our CSS, htmx, and idiomorph from our own origin", async () => {
 		const html = await home();
 		expect(html).toContain('href="/assets/app.css"');
 		expect(html).toContain('src="/vendor/htmx.min.js"');
+		expect(html).toContain('src="/vendor/idiomorph-ext.min.js"');
+		expect(html).toContain('<body hx-ext="morph"');
 		expect(html).toContain('src="/js/toast.js"');
 	});
 
@@ -116,9 +119,15 @@ describe("app shell", () => {
 			html.match(/<meta name="htmx-config" content="([^"]*)"/)?.[1] ?? "{}";
 
 		const config = JSON.parse(content.replaceAll("&quot;", '"'));
-		// htmx 4 swaps every reply but 204 and 304; a 500 joins them. A 4xx (a field's error) and a
-		// 502 (a bank that couldn't be reached, which Tally sends with its own message) still swap.
-		expect(config.noSwap).toEqual([204, 304, 500]);
+		expect(config.allowEval).toBe(false);
+		expect(config.includeIndicatorStyles).toBe(false);
+		// toast.js's htmx:beforeSwap keeps 204, 304, 500, and edge 401/403/503/504 out of the page, while swapping
+		// server-rendered 4xx/502 messages (like 422 field errors or 502 bank errors) unless data-quiet is set.
+		expect(toastSource).toContain("htmx:beforeSwap");
+		expect(toastSource).toContain("NO_SWAP_EDGE_ERRORS");
+		expect(toastSource).toContain("detail.shouldSwap = false");
+		expect(toastSource).toContain("detail.isError = false");
+		expect(toastSource).toContain("defaultSettleDelay = 0");
 	});
 
 	it("turns htmx's own request timeout off, since toast.js keeps the 60 seconds itself", async () => {
@@ -127,23 +136,18 @@ describe("app shell", () => {
 		const content =
 			html.match(/<meta name="htmx-config" content="([^"]*)"/)?.[1] ?? "{}";
 
-		// htmx 4 aborts a timed-out request the same way it aborts a replaced one, so it can't be told apart.
-		expect(JSON.parse(content.replaceAll("&quot;", '"')).defaultTimeout).toBe(
-			0,
-		);
+		// htmx 2's timeout: 0 turns htmx's own timeout off so toast.js keeps the 60 seconds itself.
+		expect(JSON.parse(content.replaceAll("&quot;", '"')).timeout).toBe(0);
 	});
 
-	it("keeps a disclosure's open state through a morph swap, which htmx 4 would otherwise close", async () => {
+	it("keeps a disclosure's open state through a morph swap", async () => {
 		const html = await home();
-
-		const content =
-			html.match(/<meta name="htmx-config" content="([^"]*)"/)?.[1] ?? "{}";
-
-		// A morph copies each reply's attributes onto the page's element, and a reply that lacks `open` closes a
-		// <details> the person opened. Ignoring `open` keeps it (the category choice's folded row, #661).
-		expect(JSON.parse(content.replaceAll("&quot;", '"')).morphIgnore).toEqual(
-			expect.arrayContaining(["data-htmx-powered", "open"]),
-		);
+		expect(html).toContain('src="/vendor/idiomorph-ext.min.js"');
+		expect(html).toContain('<body hx-ext="morph"');
+		// Idiomorph's beforeAttributeUpdated callback leaves `open` on <details> as the page has it (#661).
+		expect(toastSource).toContain("beforeAttributeUpdated");
+		expect(toastSource).toContain('attributeName === "open"');
+		expect(toastSource).toContain('defineExtension("morph"');
 	});
 });
 

@@ -90,7 +90,7 @@ function StoreFields({ stores }: { stores: { merchantKey: string }[] }) {
 
 /**
  * The attributes every answer form shares: it posts to the screen's address and swaps the whole page, or the
- * `scope` it is drawn in (Settings' categories, for a question that replaces its card). hx-disable turns every
+ * `scope` it is drawn in (Settings' categories, for a question that replaces its card). hx-disabled-elt turns every
  * answer button in that scope off while a request runs, so a double click can't queue a second answer (#460).
  * hx-sync puts every answer form in the scope in one request queue, and that queue drops an answer sent while
  * another is running, so a second press can't queue one either.
@@ -99,7 +99,7 @@ const answerForm = (action: string, scope = "#suggestions-page") => ({
 	method: "post" as const,
 	action,
 	"hx-post": action,
-	"hx-disable": `${scope} button[type=submit]`,
+	"hx-disabled-elt": `${scope} button[type=submit]`,
 	"hx-sync": `${scope}:drop`,
 	"hx-target": scope,
 	"hx-select": scope,

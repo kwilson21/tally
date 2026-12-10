@@ -48,10 +48,17 @@ class FakeNode extends EventTarget {
 	disabled = false;
 	name = "";
 	value = "";
+	form?: FakeNode;
 	/** A node's own text. */
 	own = "";
 	constructor(readonly tag: string) {
 		super();
+	}
+	get localName() {
+		return this.tag.toLowerCase();
+	}
+	get tagName() {
+		return this.tag.toUpperCase();
 	}
 	/** As in a real page: this node's own text, then its children's, in order. */
 	get textContent(): string {
@@ -153,38 +160,24 @@ class FakeNode extends EventTarget {
 	};
 }
 
-/** The htmx context a test's events carry: the request and its element, and for a reply its response. */
-type HtmxCtx = {
-	sourceElement?: FakeNode;
+/** An xhr + requestConfig detail a test's htmx 2 events carry. */
+type HtmxDetail = {
+	elt?: FakeNode;
 	target?: FakeNode;
-	status?: string;
-	swap?: string;
-	request?: {
-		method: string;
-		form?: FakeNode;
-		submitter?: FakeNode;
-		abort?: () => void;
+	successful?: boolean;
+	shouldSwap?: boolean;
+	isError?: boolean;
+	xhr?: { status?: number; abort?: () => void };
+	requestConfig?: {
+		elt?: FakeNode;
+		verb?: string;
+		triggeringEvent?: { submitter?: FakeNode };
 	};
-	response?: { status: number };
 };
 
-/** A request a test can abort, as a timed-out request's ctx holds it. */
-type AbortableCtx = { request: { method: string; abort: () => void } };
-
-/** A guarded form's request, with the element that sent it. */
-type GuardedCtx = {
-	sourceElement: FakeNode;
-	request: { method: string; form: FakeNode; abort: () => void };
-};
-
-/** An event's detail as these tests send it: htmx's fields (ctx, tasks, error, the swapped content) or a toast's. */
-type EventDetail = {
-	ctx?: HtmxCtx;
+/** An event's detail as these tests send it: htmx's fields or a toast's. */
+type EventDetail = HtmxDetail & {
 	error?: Error;
-	task?: object;
-	tasks?: object[];
-	newContent?: FakeNode[];
-	settleTasks?: object[];
 	message?: string;
 	type?: string;
 	undo?: string;
@@ -389,15 +382,16 @@ const observerOf = (observers: FakeResizeObserver[], node: FakeNode) =>
 const fire = (target: EventTarget, name: string, detail: EventDetail) =>
 	target.dispatchEvent(new CustomEvent(name, { detail, bubbles: true }));
 
-/** htmx 4's ctx for a reply: the request's method (upper case, as htmx makes it) and the status. */
-const status = (code: number, method = "POST") => ({
-	ctx: { request: { method }, response: { status: code } },
+/** htmx 2's detail for a reply: the xhr status and requestConfig verb. */
+const status = (code: number, method = "POST"): HtmxDetail => ({
+	xhr: { status: code },
+	requestConfig: { verb: method.toLowerCase() },
 });
 
 /** ...and for a request that never got an answer. */
-const dropped = (method = "POST") => ({
-	ctx: { request: { method } },
-	error: new TypeError("Failed to fetch"),
+const dropped = (method = "POST"): HtmxDetail => ({
+	xhr: {},
+	requestConfig: { verb: method.toLowerCase() },
 });
 
 describe("cash entry confirmations", () => {
@@ -430,36 +424,32 @@ describe("a saved row's mark", () => {
 			undoExpiresInMs: 10000,
 		});
 
-	type Doc = EventTarget & { createTextNode: (text: string) => FakeNode };
-
 	/**
-	 * A save's reply, as htmx runs it: its swap starts (htmx:before:swap), draws its row with the mark, then settles
-	 * (htmx:before:settle) with the row among its new content. Its own toast comes after, in finish.
+	 * A save's reply, as htmx 2 runs it: swaps the row in, fires htmx:afterSwap with the swapped node and xhr,
+	 * then its toast comes before htmx:afterRequest in finish.
 	 */
-	const reply = (document: Doc, pageRoot: FakeNode, mark = "row-saved") => {
-		const ctx = {};
-		const task = {};
+	const reply = (
+		document: EventTarget,
+		pageRoot: FakeNode,
+		mark = "row-saved",
+	) => {
+		const xhr = {};
 		const row = new FakeNode("div");
 		row.className = mark;
-		fire(document, "htmx:before:swap", { ctx, tasks: [task] });
 		pageRoot.append(row);
-		fire(document, "htmx:before:settle", {
-			task,
-			newContent: [document.createTextNode("\n"), row],
-			settleTasks: [],
-		});
+		fire(document, "htmx:afterSwap", { xhr, target: row });
 
-		return { ctx, row };
+		return { xhr, row };
 	};
 
-	/** htmx's end of a reply: its HX-Trigger toast (if it sends one), then its finally event, then the run ends. */
+	/** htmx's end of a reply: its HX-Trigger toast (if it sends one), then htmx:afterRequest, then the run ends. */
 	const finish = async (
 		document: EventTarget,
-		ctx: HtmxCtx,
+		xhr: object,
 		toast?: EventDetail,
 	) => {
 		if (toast) fire(document, "toast", toast);
-		fire(document, "htmx:finally:request", { ctx });
+		fire(document, "htmx:afterRequest", { xhr });
 		await Promise.resolve();
 	};
 
@@ -488,7 +478,7 @@ describe("a saved row's mark", () => {
 		const { document, pageRoot } = await page();
 		const zone = swapIn(pageRoot);
 		fire(document, "toast", { message: "Saved time zone" });
-		fire(document, "htmx:error", dropped("POST"));
+		fire(document, "htmx:sendError", dropped("POST"));
 		expect(zone.className).toBe("");
 	});
 
@@ -530,11 +520,11 @@ describe("a saved row's mark", () => {
 		const { document, pageRoot } = await page();
 		const row = swapIn(pageRoot);
 		fire(document, "toast", { message: "Saved time zone" });
-		fire(document, "htmx:error", dropped("GET"));
+		fire(document, "htmx:sendError", dropped("GET"));
 		expect(row.className).toBe("");
-		// The close's morph keeps the row's element and sets its saved mark again, then htmx's finally runs.
+		// The close's morph keeps the row's element and sets its saved mark again, then htmx:afterRequest runs.
 		row.className = "row-saved";
-		fire(document, "htmx:finally:request", { ctx: {} });
+		fire(document, "htmx:afterRequest", { xhr: {} });
 		expect(row.className).toBe("");
 	});
 
@@ -543,7 +533,7 @@ describe("a saved row's mark", () => {
 		const row = swapIn(pageRoot);
 		fire(document, "toast", { message: "Saved time zone" });
 		row.className = "row-saved";
-		fire(document, "htmx:finally:request", { ctx: {} });
+		fire(document, "htmx:afterRequest", { xhr: {} });
 		expect(row.className).toBe("row-saved");
 		vi.advanceTimersByTime(4000);
 		expect(row.className).toBe("");
@@ -555,12 +545,12 @@ describe("a saved row's mark", () => {
 		fire(document, "toast", { message: "Saved time zone" });
 		vi.advanceTimersByTime(1000);
 		// A failure replaces the save's toast, so its mark ends.
-		fire(document, "htmx:error", dropped("POST"));
+		fire(document, "htmx:sendError", dropped("POST"));
 		expect(row.className).toBe("");
-		// A later save's reply marks the same row again, and its own toast claims the mark before htmx's finally.
+		// A later save's reply marks the same row again, and its own toast claims the mark before htmx:afterRequest.
 		row.className = "row-saved";
 		fire(document, "toast", { message: "Saved Rent's budget." });
-		fire(document, "htmx:finally:request", { ctx: {} });
+		fire(document, "htmx:afterRequest", { xhr: {} });
 		// The time zone's toast was due at 4000 ms: its late timer must leave the newer claim alone.
 		vi.advanceTimersByTime(3000);
 		expect(row.className).toBe("row-saved");
@@ -573,11 +563,11 @@ describe("a saved row's mark", () => {
 		const { document, pageRoot } = await page();
 		const zone = reply(document, pageRoot);
 		const person = reply(document, pageRoot);
-		await finish(document, zone.ctx, { message: "Saved time zone" });
+		await finish(document, zone.xhr, { message: "Saved time zone" });
 		expect(zone.row.className).toBe("row-saved");
 		expect(person.row.className).toBe("row-saved");
 		// The person save's toast replaces the time zone's toast, so only the time zone's tick ends.
-		await finish(document, person.ctx, { message: "Saved Sam" });
+		await finish(document, person.xhr, { message: "Saved Sam" });
 		expect(zone.row.className).toBe("");
 		expect(person.row.className).toBe("row-saved");
 		vi.advanceTimersByTime(3999);
@@ -592,7 +582,7 @@ describe("a saved row's mark", () => {
 		// Another reply's toast comes first, and that reply marks no row.
 		await finish(document, {}, { message: "Saved bank sign-in emails" });
 		expect(zone.row.className).toBe("row-saved");
-		await finish(document, zone.ctx, { message: "Saved time zone" });
+		await finish(document, zone.xhr, { message: "Saved time zone" });
 		expect(zone.row.className).toBe("row-saved");
 		fire(document, "toast", { message: "Saved Rent's budget." });
 		expect(zone.row.className).toBe("");
@@ -601,7 +591,7 @@ describe("a saved row's mark", () => {
 	it("leaves a reply's mark to no other toast when that reply sends no toast", async () => {
 		const { document, pageRoot } = await page();
 		const silent = reply(document, pageRoot);
-		await finish(document, silent.ctx);
+		await finish(document, silent.xhr);
 		await finish(document, {}, { message: "Saved Groceries" });
 		fire(document, "toast", { message: "Saved Rent's budget." });
 		expect(silent.row.className).toBe("row-saved");
@@ -610,7 +600,7 @@ describe("a saved row's mark", () => {
 	it("keeps an Undo reply's mark through a later plain toast, and ends it at the Undo toast's 10 seconds (#597)", async () => {
 		const { document, pageRoot } = await page();
 		const coffee = reply(document, pageRoot, "row-saved-undo");
-		await finish(document, coffee.ctx, {
+		await finish(document, coffee.xhr, {
 			message: "Deleted Coffee, $5.00.",
 			undo: "token",
 			undoExpiresInMs: 10000,
@@ -625,25 +615,35 @@ describe("a saved row's mark", () => {
 
 	it("gives a reply's marked row to its toast when the row sits inside the swapped-in node, not at its top (#597)", async () => {
 		const { document, pageRoot } = await page();
-		const ctx = {};
-		const task = {};
+		const xhr = {};
 		const row = new FakeNode("div");
 		row.className = "row-saved";
 		const wrapper = new FakeNode("section");
 		wrapper.append(row);
-		fire(document, "htmx:before:swap", { ctx, tasks: [task] });
 		pageRoot.append(wrapper);
-		fire(document, "htmx:before:settle", {
-			task,
-			newContent: [wrapper],
-			settleTasks: [],
-		});
+		fire(document, "htmx:afterSwap", { xhr, target: wrapper });
 		// An unmarked toast comes first and must not take the reply's row.
 		await finish(document, {}, { message: "Saved bank sign-in emails" });
 		expect(row.className).toBe("row-saved");
-		await finish(document, ctx, { message: "Saved time zone" });
+		await finish(document, xhr, { message: "Saved time zone" });
 		expect(row.className).toBe("row-saved");
 		fire(document, "toast", { message: "Saved Rent's budget." });
+		expect(row.className).toBe("");
+	});
+
+	it("claims a row marked during htmx:afterSettle when handleAttributes deferred row-saved past htmx:afterSwap", async () => {
+		const { document, pageRoot } = await page();
+		const xhr = {};
+		fire(document, "toast", { message: "Saved time zone" });
+		const row = new FakeNode("details");
+		row.className = "";
+		pageRoot.append(row);
+		fire(document, "htmx:afterSwap", { xhr, target: row });
+		row.className = "row-saved";
+		fire(document, "htmx:afterSettle", { xhr, target: row });
+		fire(document, "htmx:afterRequest", { xhr });
+		await Promise.resolve();
+		fire(document, "toast", { message: "Saved bank sign-in emails" });
 		expect(row.className).toBe("");
 	});
 });
@@ -660,9 +660,9 @@ afterEach(() => {
 describe("a request that never reached Tally", () => {
 	it("shows the error toast in role=alert, with the alert icon in text-over before the words", async () => {
 		const { document, toasts } = await page();
-		fire(document, "htmx:error", {
-			ctx: {},
-			error: new TypeError("Failed to fetch"),
+		fire(document, "htmx:sendError", {
+			xhr: {},
+			requestConfig: {},
 		});
 		expect(toasts.children).toHaveLength(1);
 		const toast = present(toasts.children[0]);
@@ -687,9 +687,9 @@ describe("a request that never reached Tally", () => {
 
 		for (const [, d] of paths) expect(toastSource).toContain(`"${d}"`);
 		const { document, toasts } = await page();
-		fire(document, "htmx:error", {
-			ctx: {},
-			error: new TypeError("Failed to fetch"),
+		fire(document, "htmx:sendError", {
+			xhr: {},
+			requestConfig: {},
 		});
 
 		const svg = present(toasts.children[0])
@@ -704,58 +704,52 @@ describe("a request that never reached Tally", () => {
 
 	it("says nothing about an htmx error that isn't a request, such as a bug in a handler", async () => {
 		const { document, toasts } = await page();
-		fire(document, "htmx:error", { error: new Error("handler bug") });
+		fire(document, "htmx:sendError", { error: new Error("handler bug") });
 		expect(toasts.children).toHaveLength(0);
 	});
 
 	it("says nothing when a request was replaced or cancelled on purpose", async () => {
 		const { document, toasts } = await page();
-		fire(document, "htmx:error", {
-			ctx: {},
-			error: new DOMException("The operation was aborted.", "AbortError"),
+		fire(document, "htmx:sendAbort", {
+			xhr: {},
+			requestConfig: {},
 		});
 		expect(toasts.children).toHaveLength(0);
 	});
 });
 
-// htmx 4 aborts a request that timed out exactly as it aborts one that was replaced (hx-sync) or
-// cancelled (htmx:abort): ctx.request.abort(), an AbortError with no reason, and no timeout event.
-// So Layout turns htmx's own timeout off (defaultTimeout: 0) and toast.js keeps the 60 seconds
-// itself: when its timer fires it marks the request as timed out, then aborts it. Only a marked
-// request's AbortError is a failure.
+// Layout turns htmx's own timeout off (timeout: 0) and toast.js keeps the 60 seconds itself: when its timer
+// fires it marks the xhr as timed out, then aborts it. Only a marked xhr's htmx:sendAbort is a failure.
 describe("a request that timed out", () => {
-	/** A request whose abort(), like htmx's, makes the fetch reject with an AbortError. */
+	/** A request whose abort(), like htmx's, fires htmx:sendAbort after htmx:afterRequest. */
 	const request = (document: EventTarget, method = "POST") => {
-		const ctx: AbortableCtx = {
-			request: {
-				method,
-				abort: vi.fn(() =>
-					fire(document, "htmx:error", {
-						ctx,
-						error: new DOMException("The operation was aborted.", "AbortError"),
-					}),
-				),
-			},
+		const requestConfig = { verb: method.toLowerCase() };
+
+		const xhr = {
+			abort: vi.fn(() => {
+				fire(document, "htmx:afterRequest", { xhr, requestConfig });
+				fire(document, "htmx:sendAbort", { xhr, requestConfig });
+			}),
 		};
 
-		return ctx;
+		return { xhr, requestConfig };
 	};
 
-	const start = (document: EventTarget, ctx: HtmxCtx) =>
-		fire(document, "htmx:before:request", { ctx });
+	const start = (document: EventTarget, req: ReturnType<typeof request>) =>
+		fire(document, "htmx:beforeRequest", req);
 
-	const end = (document: EventTarget, ctx: HtmxCtx) =>
-		fire(document, "htmx:finally:request", { ctx });
+	const end = (document: EventTarget, req: ReturnType<typeof request>) =>
+		fire(document, "htmx:afterRequest", req);
 
 	it("aborts the request itself at 60 seconds and says it couldn't save", async () => {
 		const { document, toasts } = await page();
-		const ctx = request(document);
-		start(document, ctx);
+		const req = request(document);
+		start(document, req);
 		vi.advanceTimersByTime(59999);
-		expect(ctx.request.abort).not.toHaveBeenCalled();
+		expect(req.xhr.abort).not.toHaveBeenCalled();
 		expect(toasts.children).toHaveLength(0);
 		vi.advanceTimersByTime(1);
-		expect(ctx.request.abort).toHaveBeenCalledTimes(1);
+		expect(req.xhr.abort).toHaveBeenCalledTimes(1);
 		expect(toasts.children).toHaveLength(1);
 		const toast = present(toasts.children[0]);
 		expect(toast.words()).toBe(COULDNT_SAVE);
@@ -764,35 +758,34 @@ describe("a request that timed out", () => {
 
 	it("says it couldn't load when a GET times out", async () => {
 		const { document, toasts } = await page();
-		const ctx = request(document, "GET");
-		start(document, ctx);
+		const req = request(document, "GET");
+		start(document, req);
 		vi.advanceTimersByTime(60000);
 		expect(present(toasts.children[0]).words()).toBe(COULDNT_LOAD);
 	});
 
 	it("says nothing when a request is replaced or cancelled, even just before its limit", async () => {
 		const { document, toasts } = await page();
-		const ctx = request(document);
-		start(document, ctx);
+		const req = request(document);
+		start(document, req);
 		vi.advanceTimersByTime(59900);
-		// htmx aborts it (a newer request replaced it); its AbortError arrives, then it finishes.
-		ctx.request.abort();
-		end(document, ctx);
+		// htmx aborts it (a newer request replaced it); its sendAbort arrives after afterRequest.
+		req.xhr.abort();
 		expect(toasts.children).toHaveLength(0);
 		// Its timer was cleared with it: nothing fires later.
 		vi.advanceTimersByTime(120000);
-		expect(ctx.request.abort).toHaveBeenCalledTimes(1);
+		expect(req.xhr.abort).toHaveBeenCalledTimes(1);
 		expect(toasts.children).toHaveLength(0);
 	});
 
 	it("stops its timer when the request finishes, so a quick reply is never aborted", async () => {
 		const { document, toasts } = await page();
-		const ctx = request(document);
-		start(document, ctx);
+		const req = request(document);
+		start(document, req);
 		vi.advanceTimersByTime(1000);
-		end(document, ctx);
+		end(document, req);
 		vi.advanceTimersByTime(120000);
-		expect(ctx.request.abort).not.toHaveBeenCalled();
+		expect(req.xhr.abort).not.toHaveBeenCalled();
 		expect(toasts.children).toHaveLength(0);
 	});
 
@@ -804,29 +797,28 @@ describe("a request that timed out", () => {
 		vi.advanceTimersByTime(30000);
 		start(document, other);
 		vi.advanceTimersByTime(30000);
-		expect(slow.request.abort).toHaveBeenCalledTimes(1);
+		expect(slow.xhr.abort).toHaveBeenCalledTimes(1);
 		expect(toasts.children).toHaveLength(1);
 		vi.advanceTimersByTime(4000);
 		// The other is replaced 10 seconds later: silent, though a request did time out before it.
 		vi.advanceTimersByTime(6000);
-		other.request.abort();
-		end(document, other);
+		other.xhr.abort();
 		expect(toasts.children).toHaveLength(0);
 	});
 
 	it("says nothing for an abort of a request it never saw start", async () => {
 		const { document, toasts } = await page();
-		fire(document, "htmx:error", {
-			ctx: { request: { method: "POST" } },
-			error: new DOMException("The operation was aborted.", "AbortError"),
+		fire(document, "htmx:sendAbort", {
+			xhr: {},
+			requestConfig: { verb: "post" },
 		});
 		expect(toasts.children).toHaveLength(0);
 	});
 
 	it("keeps no timer for an event that carries no request", async () => {
 		const { document } = await page();
-		expect(() => fire(document, "htmx:before:request", {})).not.toThrow();
-		expect(() => fire(document, "htmx:finally:request", {})).not.toThrow();
+		expect(() => fire(document, "htmx:beforeRequest", {})).not.toThrow();
+		expect(() => fire(document, "htmx:afterRequest", {})).not.toThrow();
 	});
 });
 
@@ -841,30 +833,32 @@ describe("a list that polls itself (P140 A)", () => {
 
 	it("says nothing when a poll never reaches Tally", async () => {
 		const { document, toasts } = await page();
-		fire(document, "htmx:error", {
-			ctx: { sourceElement: quietList(), request: { method: "GET" } },
-			error: new TypeError("Failed to fetch"),
+		fire(document, "htmx:sendError", {
+			elt: quietList(),
+			xhr: {},
+			requestConfig: { elt: quietList(), verb: "get" },
 		});
 		expect(toasts.children).toHaveLength(0);
 	});
 
 	it("says nothing when a poll gets a 500", async () => {
 		const { document, toasts } = await page();
-		fire(document, "htmx:response:error", {
-			ctx: {
-				sourceElement: quietList(),
-				request: { method: "GET" },
-				response: { status: 500 },
-			},
+		const list = quietList();
+		fire(document, "htmx:responseError", {
+			elt: list,
+			xhr: { status: 500 },
+			requestConfig: { elt: list, verb: "get" },
 		});
 		expect(toasts.children).toHaveLength(0);
 	});
 
 	it("still says it couldn't load for a failed GET from anything else", async () => {
 		const { document, toasts } = await page();
-		fire(document, "htmx:error", {
-			ctx: { sourceElement: new FakeNode("div"), request: { method: "GET" } },
-			error: new TypeError("Failed to fetch"),
+		const div = new FakeNode("div");
+		fire(document, "htmx:sendError", {
+			elt: div,
+			xhr: {},
+			requestConfig: { elt: div, verb: "get" },
 		});
 		expect(present(toasts.children[0]).words()).toBe(COULDNT_LOAD);
 	});
@@ -873,7 +867,7 @@ describe("a list that polls itself (P140 A)", () => {
 describe("a reply from Tally's server", () => {
 	it("shows the toast for a 500, which an unhandled error sends", async () => {
 		const { document, toasts } = await page();
-		fire(document, "htmx:response:error", status(500));
+		fire(document, "htmx:responseError", status(500));
 		expect(toasts.children).toHaveLength(1);
 		expect(present(toasts.children[0]).words()).toBe(COULDNT_SAVE);
 		expect(present(toasts.children[0]).attrs.get("role")).toBe("alert");
@@ -883,14 +877,14 @@ describe("a reply from Tally's server", () => {
 		"leaves a %i alone: its reply carries its own message on purpose, such as a field's error or a bank that couldn't be reached",
 		async (code) => {
 			const { document, toasts } = await page();
-			fire(document, "htmx:response:error", status(code));
+			fire(document, "htmx:responseError", status(code));
 			expect(toasts.children).toHaveLength(0);
 		},
 	);
 
 	it("ignores an error event with no status at all", async () => {
 		const { document, toasts } = await page();
-		fire(document, "htmx:response:error", {});
+		fire(document, "htmx:responseError", {});
 		expect(toasts.children).toHaveLength(0);
 	});
 });
@@ -898,7 +892,7 @@ describe("a reply from Tally's server", () => {
 describe("what the toast says depends on what was being done", () => {
 	it("says it couldn't load when a GET fails: a filter, or opening a sheet", async () => {
 		const { document, toasts } = await page();
-		fire(document, "htmx:error", dropped("GET"));
+		fire(document, "htmx:sendError", dropped("GET"));
 		expect(toasts.children).toHaveLength(1);
 		const toast = present(toasts.children[0]);
 		expect(toast.words()).toBe(COULDNT_LOAD);
@@ -909,7 +903,7 @@ describe("what the toast says depends on what was being done", () => {
 
 	it("says it couldn't load when a GET gets a 500", async () => {
 		const { document, toasts } = await page();
-		fire(document, "htmx:response:error", status(500, "GET"));
+		fire(document, "htmx:responseError", status(500, "GET"));
 		expect(present(toasts.children[0]).words()).toBe(COULDNT_LOAD);
 	});
 
@@ -917,9 +911,9 @@ describe("what the toast says depends on what was being done", () => {
 		"says it couldn't save when a %s fails, dropped or answered with a 500",
 		async (method) => {
 			const { document, toasts } = await page();
-			fire(document, "htmx:error", dropped(method));
+			fire(document, "htmx:sendError", dropped(method));
 			vi.advanceTimersByTime(4000);
-			fire(document, "htmx:response:error", status(500, method));
+			fire(document, "htmx:responseError", status(500, method));
 			expect(toasts.children).toHaveLength(1);
 			expect(present(toasts.children[0]).words()).toBe(COULDNT_SAVE);
 		},
@@ -927,20 +921,20 @@ describe("what the toast says depends on what was being done", () => {
 
 	it("says it couldn't save when the method isn't known", async () => {
 		const { document, toasts } = await page();
-		fire(document, "htmx:error", { ctx: {}, error: new TypeError("x") });
+		fire(document, "htmx:sendError", { xhr: {}, requestConfig: {} });
 		expect(present(toasts.children[0]).words()).toBe(COULDNT_SAVE);
 	});
 
 	it("reads the method however htmx cased it", async () => {
 		const { document, toasts } = await page();
-		fire(document, "htmx:error", dropped("get"));
+		fire(document, "htmx:sendError", dropped("get"));
 		expect(present(toasts.children[0]).words()).toBe(COULDNT_LOAD);
 	});
 
 	it("shows only the newest of a load failure and a save failure", async () => {
 		const { document, toasts } = await page();
-		fire(document, "htmx:error", dropped("GET"));
-		fire(document, "htmx:error", dropped("POST"));
+		fire(document, "htmx:sendError", dropped("GET"));
+		fire(document, "htmx:sendError", dropped("POST"));
 		expect(toasts.children.map((t) => t.words())).toEqual([COULDNT_SAVE]);
 	});
 });
@@ -950,26 +944,26 @@ describe("several failures at once", () => {
 		const { document, toasts } = await page();
 
 		for (let i = 0; i < 3; i++) {
-			fire(document, "htmx:error", {
-				ctx: {},
-				error: new TypeError("Failed to fetch"),
+			fire(document, "htmx:sendError", {
+				xhr: {},
+				requestConfig: {},
 			});
 		}
 
 		expect(toasts.children).toHaveLength(1);
 		vi.advanceTimersByTime(4000);
 		expect(toasts.children).toHaveLength(0);
-		fire(document, "htmx:response:error", status(500));
+		fire(document, "htmx:responseError", status(500));
 		expect(toasts.children).toHaveLength(1);
 	});
 
 	it("says a retry that fails again a couple of seconds later, with a fresh alert and a fresh 4 seconds", async () => {
 		const { document, toasts } = await page();
-		fire(document, "htmx:response:error", status(500));
+		fire(document, "htmx:responseError", status(500));
 		const first = toasts.children[0];
 		vi.advanceTimersByTime(2000);
 		// Save tapped again while the first toast is still up, and it fails too.
-		fire(document, "htmx:response:error", status(500));
+		fire(document, "htmx:responseError", status(500));
 		// Still one copy on screen, but a new element: a screen reader hears the alert again.
 		expect(toasts.children).toHaveLength(1);
 		expect(toasts.children[0]).not.toBe(first);
@@ -984,23 +978,23 @@ describe("several failures at once", () => {
 
 	it("still says a later failure after the device clock moves back", async () => {
 		const { document, toasts } = await page();
-		fire(document, "htmx:response:error", status(500));
+		fire(document, "htmx:responseError", status(500));
 		const first = toasts.children[0];
 		// The clock is corrected a minute back; two seconds later the retry fails too.
 		vi.setSystemTime(Date.now() - 60000);
 		vi.advanceTimersByTime(2000);
-		fire(document, "htmx:response:error", status(500));
+		fire(document, "htmx:responseError", status(500));
 		expect(toasts.children).toHaveLength(1);
 		expect(toasts.children[0]).not.toBe(first);
 	});
 
 	it("still shows one toast for failures in the same moment, even when an earlier one is nearly gone", async () => {
 		const { document, toasts } = await page();
-		fire(document, "htmx:response:error", status(500));
+		fire(document, "htmx:responseError", status(500));
 		vi.advanceTimersByTime(3500);
 
 		for (let i = 0; i < 3; i++) {
-			fire(document, "htmx:response:error", status(500));
+			fire(document, "htmx:responseError", status(500));
 		}
 
 		expect(toasts.children).toHaveLength(1);
@@ -1011,29 +1005,29 @@ describe("several failures at once", () => {
 
 	it("says the newest failure when a load and a save failure alternate within a second", async () => {
 		const { document, toasts } = await page();
-		fire(document, "htmx:error", dropped("GET"));
-		fire(document, "htmx:error", dropped("POST"));
-		fire(document, "htmx:error", dropped("GET"));
+		fire(document, "htmx:sendError", dropped("GET"));
+		fire(document, "htmx:sendError", dropped("POST"));
+		fire(document, "htmx:sendError", dropped("GET"));
 		expect(toasts.children.map((t) => t.words())).toEqual([COULDNT_LOAD]);
 		expect(present(toasts.children[0]).attrs.get("role")).toBe("alert");
 	});
 
 	it("says a failure again when a success toast replaced its toast within a second", async () => {
 		const { document, body, toasts } = await page();
-		fire(document, "htmx:response:error", status(500));
+		fire(document, "htmx:responseError", status(500));
 		fire(body, "toast", { message: "Saved." });
 		expect(toasts.children.map((t) => t.words())).toEqual(["Saved."]);
-		fire(document, "htmx:response:error", status(500));
+		fire(document, "htmx:responseError", status(500));
 		expect(toasts.children.map((t) => t.words())).toEqual([COULDNT_SAVE]);
 		expect(present(toasts.children[0]).attrs.get("role")).toBe("alert");
 	});
 
 	it("says a failure again on the new #toasts after htmx replaces the body within a second", async () => {
 		const { document, toasts, swapBody } = await page();
-		fire(document, "htmx:response:error", status(500));
+		fire(document, "htmx:responseError", status(500));
 		expect(toasts.children).toHaveLength(1);
 		const next = swapBody();
-		fire(document, "htmx:response:error", status(500));
+		fire(document, "htmx:responseError", status(500));
 		expect(next.children).toHaveLength(1);
 		expect(present(next.children[0]).words()).toBe(COULDNT_SAVE);
 	});
@@ -1223,7 +1217,7 @@ describe("only the newest plain or error toast shows", () => {
 	it("lets an error and a plain toast replace each other", async () => {
 		const { body, document, toasts } = await page();
 		fire(body, "toast", { message: "Saved Groceries' budget." });
-		fire(document, "htmx:error", dropped("POST"));
+		fire(document, "htmx:sendError", dropped("POST"));
 		expect(toasts.children.map((t) => t.words())).toEqual([COULDNT_SAVE]);
 		fire(body, "toast", { message: "Saved Rent's budget." });
 		expect(toasts.children.map((t) => t.words())).toEqual([
@@ -1438,9 +1432,10 @@ describe("focus from an Undo toast while a sheet is open", () => {
 		document.activeElement = body;
 		vi.advanceTimersByTime(10000);
 		expect(toasts.children).not.toContain(undo);
-		fire(document, "htmx:error", {
-			ctx: { sourceElement: form, request: { method: "POST" } },
-			error: new TypeError("Failed to fetch"),
+		fire(document, "htmx:sendError", {
+			elt: form,
+			xhr: {},
+			requestConfig: { elt: form, verb: "post" },
 		});
 		expect(titleFocus).toHaveBeenCalledTimes(1);
 		expect(document.activeElement).toBe(title);
@@ -1683,9 +1678,10 @@ describe("an Undo answered after its toast's time ran out (#444)", () => {
 		const headingFocus = vi.spyOn(heading, "focus");
 		cashUndoToast(body);
 		const form = undoTimedOut(body, document, toasts);
-		fire(document, "htmx:error", {
-			ctx: { sourceElement: form, request: { method: "POST" } },
-			error: new TypeError("Failed to fetch"),
+		fire(document, "htmx:sendError", {
+			elt: form,
+			xhr: {},
+			requestConfig: { elt: form, verb: "post" },
 		});
 		expect(headingFocus).toHaveBeenCalledTimes(1);
 		expect(document.activeElement).toBe(heading);
@@ -1701,12 +1697,10 @@ describe("an Undo answered after its toast's time ran out (#444)", () => {
 		const headingFocus = vi.spyOn(heading, "focus");
 		cashUndoToast(body);
 		const form = undoTimedOut(body, document, toasts);
-		fire(document, "htmx:response:error", {
-			ctx: {
-				sourceElement: form,
-				request: { method: "POST" },
-				response: { status: 500 },
-			},
+		fire(document, "htmx:responseError", {
+			elt: form,
+			xhr: { status: 500 },
+			requestConfig: { elt: form, verb: "post" },
 		});
 		expect(headingFocus).toHaveBeenCalledTimes(1);
 		expect(document.activeElement).toBe(heading);
@@ -1738,9 +1732,10 @@ describe("an Undo answered after its toast's time ran out (#444)", () => {
 		const form = undoTimedOut(body, document, toasts);
 		const elsewhere = new FakeNode("input");
 		document.activeElement = elsewhere;
-		fire(document, "htmx:error", {
-			ctx: { sourceElement: form, request: { method: "POST" } },
-			error: new TypeError("Failed to fetch"),
+		fire(document, "htmx:sendError", {
+			elt: form,
+			xhr: {},
+			requestConfig: { elt: form, verb: "post" },
 		});
 		expect(headingFocus).not.toHaveBeenCalled();
 		expect(document.activeElement).toBe(elsewhere);
@@ -1772,9 +1767,10 @@ describe("an Undo request that fails", () => {
 		const button = undoButton(form);
 		form.dispatchEvent(new Event("submit"));
 		expect(button.disabled).toBe(true);
-		fire(document, "htmx:error", {
-			ctx: { sourceElement: form, request: { method: "POST" } },
-			error: new TypeError("Failed to fetch"),
+		fire(document, "htmx:sendError", {
+			elt: form,
+			xhr: {},
+			requestConfig: { elt: form, verb: "post" },
 		});
 		expect(button.disabled).toBe(false);
 		const error = present(toasts.children.at(-1));
@@ -1789,12 +1785,10 @@ describe("an Undo request that fails", () => {
 		const form = undoForm(toasts);
 		const button = undoButton(form);
 		form.dispatchEvent(new Event("submit"));
-		fire(document, "htmx:response:error", {
-			ctx: {
-				sourceElement: form,
-				request: { method: "POST" },
-				response: { status: 500 },
-			},
+		fire(document, "htmx:responseError", {
+			elt: form,
+			xhr: { status: 500 },
+			requestConfig: { elt: form, verb: "post" },
 		});
 		expect(button.disabled).toBe(false);
 	});
@@ -1805,12 +1799,11 @@ describe("an Undo request that fails", () => {
 		const form = undoForm(toasts);
 		const button = undoButton(form);
 		form.dispatchEvent(new Event("submit"));
-		fire(document, "htmx:error", {
-			ctx: {
-				sourceElement: new FakeNode("form"),
-				request: { method: "POST" },
-			},
-			error: new TypeError("Failed to fetch"),
+		const other = new FakeNode("form");
+		fire(document, "htmx:sendError", {
+			elt: other,
+			xhr: {},
+			requestConfig: { elt: other, verb: "post" },
 		});
 		expect(button.disabled).toBe(true);
 	});
@@ -1822,9 +1815,10 @@ describe("an Undo request that fails", () => {
 		const button = undoButton(form);
 		form.dispatchEvent(new Event("submit"));
 		vi.advanceTimersByTime(10000);
-		fire(document, "htmx:error", {
-			ctx: { sourceElement: form, request: { method: "POST" } },
-			error: new TypeError("Failed to fetch"),
+		fire(document, "htmx:sendError", {
+			elt: form,
+			xhr: {},
+			requestConfig: { elt: form, verb: "post" },
 		});
 		expect(button.disabled).toBe(true);
 	});
@@ -1850,9 +1844,10 @@ describe("focus on an Undo button that a failed request turned back on", () => {
 		present(form.children.find((node) => node.tag === "button"));
 
 	const failure = (document: EventTarget, form: FakeNode) =>
-		fire(document, "htmx:error", {
-			ctx: { sourceElement: form, request: { method: "POST" } },
-			error: new TypeError("Failed to fetch"),
+		fire(document, "htmx:sendError", {
+			elt: form,
+			xhr: {},
+			requestConfig: { elt: form, verb: "post" },
 		});
 
 	it("moves focus back to Undo when focus had dropped to the page body while the request ran", async () => {
@@ -1887,12 +1882,11 @@ describe("focus on an Undo button that a failed request turned back on", () => {
 		const form = undoForm(toasts);
 		form.dispatchEvent(new Event("submit"));
 		document.activeElement = body;
-		fire(document, "htmx:error", {
-			ctx: {
-				sourceElement: new FakeNode("form"),
-				request: { method: "POST" },
-			},
-			error: new TypeError("Failed to fetch"),
+		const other = new FakeNode("form");
+		fire(document, "htmx:sendError", {
+			elt: other,
+			xhr: {},
+			requestConfig: { elt: other, verb: "post" },
 		});
 		expect(document.activeElement).toBe(body);
 	});
@@ -1917,24 +1911,26 @@ describe("a switch whose auto-save fails goes back to how the page drew it", () 
 			},
 		});
 
+		input.form = form;
 		if (revert) form.setAttribute("data-switches-revert", "");
 		form.append(input);
 
 		return { form, input };
 	};
 
-	/** htmx 4's ctx for a switch that was flipped and posted; #handleTriggerEvent sets request.form. */
-	const flipped = (input: FakeNode, form: FakeNode, method = "POST") => ({
-		sourceElement: input,
-		request: { method, form },
+	/** htmx 2's detail for a switch that was flipped and posted. */
+	const flipped = (input: FakeNode, method = "POST") => ({
+		elt: input,
+		requestConfig: { elt: input, verb: method.toLowerCase() },
 	});
 
 	it("puts a switch back to how the page drew it after a 500, and says it couldn't save", async () => {
 		const { document, toasts } = await page();
-		const { form, input } = switchForm({ drawn: true });
+		const { input } = switchForm({ drawn: true });
 		input.checked = false;
-		fire(document, "htmx:response:error", {
-			ctx: { ...flipped(input, form), response: { status: 500 } },
+		fire(document, "htmx:responseError", {
+			...flipped(input),
+			xhr: { status: 500 },
 		});
 		expect(input.checked).toBe(true);
 		expect(present(toasts.children[0]).words()).toBe(COULDNT_SAVE);
@@ -1942,65 +1938,58 @@ describe("a switch whose auto-save fails goes back to how the page drew it", () 
 
 	it("puts a switch back to how the page drew it after a dropped connection", async () => {
 		const { document } = await page();
-		const { form, input } = switchForm({ drawn: false });
+		const { input } = switchForm({ drawn: false });
 		input.checked = true;
-		fire(document, "htmx:error", {
-			ctx: flipped(input, form),
-			error: new TypeError("Failed to fetch"),
+		fire(document, "htmx:sendError", {
+			...flipped(input),
+			xhr: {},
 		});
 		expect(input.checked).toBe(false);
 	});
 
 	it("puts a switch back to how the page drew it after a request times out", async () => {
 		const { document } = await page();
-		const { form, input } = switchForm({ drawn: true });
+		const { input } = switchForm({ drawn: true });
+		const requestConfig = { elt: input, verb: "post" };
 
-		const ctx: GuardedCtx = {
-			sourceElement: input,
-			request: {
-				method: "POST",
-				form,
-				abort: vi.fn(() =>
-					fire(document, "htmx:error", {
-						ctx,
-						error: new DOMException("The operation was aborted.", "AbortError"),
-					}),
-				),
-			},
+		const xhr = {
+			abort: vi.fn(() => {
+				fire(document, "htmx:afterRequest", { elt: input, xhr, requestConfig });
+				fire(document, "htmx:sendAbort", { elt: input, xhr, requestConfig });
+			}),
 		};
 
 		input.checked = false;
-		fire(document, "htmx:before:request", { ctx });
+		fire(document, "htmx:beforeRequest", { elt: input, xhr, requestConfig });
 		vi.advanceTimersByTime(60000);
-		expect(ctx.request.abort).toHaveBeenCalledTimes(1);
+		expect(xhr.abort).toHaveBeenCalledTimes(1);
 		expect(input.checked).toBe(true);
 	});
 
 	it("does not reset a switch whose request was replaced by a newer one, since that flip is the one answered", async () => {
 		const { document, toasts } = await page();
-		const { form, input } = switchForm({ drawn: true });
+		const { input } = switchForm({ drawn: true });
 		input.checked = false;
-		fire(document, "htmx:error", {
-			ctx: flipped(input, form),
-			error: new DOMException("The operation was aborted.", "AbortError"),
+		fire(document, "htmx:sendAbort", {
+			...flipped(input),
+			xhr: {},
 		});
 		expect(input.checked).toBe(false);
 		expect(toasts.children).toHaveLength(0);
 	});
 
-	it("finds the switch's form from the switch when the request carries none", async () => {
+	it("finds the switch's form via closest('form') when input.form is absent", async () => {
 		const { document } = await page();
 		const { form, input } = switchForm({ drawn: true });
+		input.form = undefined;
 		Object.assign(input, {
 			closest: (selector: string) => (selector === "form" ? form : null),
 		});
 		input.checked = false;
-		fire(document, "htmx:response:error", {
-			ctx: {
-				sourceElement: input,
-				request: { method: "POST" },
-				response: { status: 500 },
-			},
+		fire(document, "htmx:responseError", {
+			elt: input,
+			xhr: { status: 500 },
+			requestConfig: { elt: input, verb: "post" },
 		});
 		expect(input.checked).toBe(true);
 	});
@@ -2010,16 +1999,17 @@ describe("a switch whose auto-save fails goes back to how the page drew it", () 
 		const { form, input } = switchForm({ revert: false, drawn: true });
 		const reset = vi.spyOn(form, "reset");
 		input.checked = false;
-		fire(document, "htmx:response:error", {
-			ctx: { ...flipped(input, form), response: { status: 500 } },
+		fire(document, "htmx:responseError", {
+			...flipped(input),
+			xhr: { status: 500 },
 		});
 		expect(reset).not.toHaveBeenCalled();
 		expect(input.checked).toBe(false);
 	});
 });
 
-// #460: a form with an hx-disable guard turns its buttons off while its request runs, and htmx turns them
-// back on only after the request's finally event. So a failed request gives focus back to the button that
+// #460: a form with an hx-disabled-elt guard turns its buttons off while its request runs, and htmx turns them
+// back on right after responseError or before sendError. So a failed request gives focus back to the button that
 // was pressed, once it is on again, unless the person has moved focus or the button has left the page.
 describe("focus on a guarded button that a failed request turned back on", () => {
 	const GUARD = "#suggestions-page button[type=submit]";
@@ -2028,7 +2018,7 @@ describe("focus on a guarded button that a failed request turned back on", () =>
 	const guarded = (guard: string | null = GUARD) => {
 		const form = new FakeNode("form");
 
-		if (guard) form.setAttribute("hx-disable", guard);
+		if (guard) form.setAttribute("hx-disabled-elt", guard);
 		const button = new FakeNode("button");
 		button.type = "submit";
 		button.disabled = true;
@@ -2037,28 +2027,28 @@ describe("focus on a guarded button that a failed request turned back on", () =>
 		return { form, button };
 	};
 
-	/** htmx 4's ctx for the request the button sent, failed with a dropped connection or a 500. */
-	const dropped = (form: FakeNode, button: FakeNode) => ({
-		sourceElement: form,
-		request: { method: "POST", submitter: button },
+	/** htmx 2's detail for the request the button sent, failed with a dropped connection or a 500. */
+	const droppedReq = (form: FakeNode, button: FakeNode) => ({
+		elt: form,
+		xhr: {},
+		requestConfig: {
+			elt: form,
+			verb: "post",
+			triggeringEvent: { submitter: button },
+		},
 	});
 
-	/** htmx's finally event, which comes before it turns the guarded buttons back on. */
-	const finish = (document: EventTarget, ctx: HtmxCtx) =>
-		fire(document, "htmx:finally:request", { ctx });
+	const finish = (document: EventTarget, detail: HtmxDetail) =>
+		fire(document, "htmx:afterRequest", detail);
 
 	it("gives focus back to the pressed button after a dropped connection", async () => {
 		const { body, document } = await page();
 		const { form, button } = guarded();
-		const ctx = dropped(form, button);
-		fire(document, "htmx:error", {
-			ctx,
-			error: new TypeError("Failed to fetch"),
-		});
-		// A disabled button drops focus to the body in browsers.
-		document.activeElement = body;
-		finish(document, ctx);
+		const detail = droppedReq(form, button);
+		finish(document, detail);
 		button.disabled = false;
+		document.activeElement = body;
+		fire(document, "htmx:sendError", detail);
 		await Promise.resolve();
 		expect(document.activeElement).toBe(button);
 	});
@@ -2067,14 +2057,14 @@ describe("focus on a guarded button that a failed request turned back on", () =>
 		const { body, document } = await page();
 		const { form, button } = guarded();
 
-		const ctx = {
-			...dropped(form, button),
-			response: { status: 500 },
+		const detail: HtmxDetail = {
+			...droppedReq(form, button),
+			xhr: { status: 500 },
 		};
 
-		fire(document, "htmx:response:error", { ctx });
+		fire(document, "htmx:responseError", detail);
 		document.activeElement = body;
-		finish(document, ctx);
+		finish(document, detail);
 		button.disabled = false;
 		await Promise.resolve();
 		expect(document.activeElement).toBe(button);
@@ -2083,15 +2073,12 @@ describe("focus on a guarded button that a failed request turned back on", () =>
 	it("leaves focus alone when the person moved it somewhere else during the request", async () => {
 		const { document } = await page();
 		const { form, button } = guarded();
-		const ctx = dropped(form, button);
-		fire(document, "htmx:error", {
-			ctx,
-			error: new TypeError("Failed to fetch"),
-		});
+		const detail = droppedReq(form, button);
+		finish(document, detail);
+		button.disabled = false;
 		const elsewhere = new FakeNode("input");
 		document.activeElement = elsewhere;
-		finish(document, ctx);
-		button.disabled = false;
+		fire(document, "htmx:sendError", detail);
 		await Promise.resolve();
 		expect(document.activeElement).toBe(elsewhere);
 	});
@@ -2099,13 +2086,10 @@ describe("focus on a guarded button that a failed request turned back on", () =>
 	it("does not focus a button that another request still holds disabled", async () => {
 		const { body, document } = await page();
 		const { form, button } = guarded();
-		const ctx = dropped(form, button);
-		fire(document, "htmx:error", {
-			ctx,
-			error: new TypeError("Failed to fetch"),
-		});
+		const detail = droppedReq(form, button);
+		finish(document, detail);
 		document.activeElement = body;
-		finish(document, ctx);
+		fire(document, "htmx:sendError", detail);
 		// htmx leaves it disabled: another request that disabled it has not finished.
 		await Promise.resolve();
 		expect(button.disabled).toBe(true);
@@ -2115,30 +2099,24 @@ describe("focus on a guarded button that a failed request turned back on", () =>
 	it("does not focus a button that has left the page", async () => {
 		const { body, document } = await page();
 		const { form, button } = guarded();
-		const ctx = dropped(form, button);
-		fire(document, "htmx:error", {
-			ctx,
-			error: new TypeError("Failed to fetch"),
-		});
-		document.activeElement = body;
-		button.isConnected = false;
-		finish(document, ctx);
+		const detail = droppedReq(form, button);
+		finish(document, detail);
 		button.disabled = false;
+		button.isConnected = false;
+		document.activeElement = body;
+		fire(document, "htmx:sendError", detail);
 		await Promise.resolve();
 		expect(document.activeElement).toBe(body);
 	});
 
-	it("does not focus a button in a form without an hx-disable guard", async () => {
+	it("does not focus a button in a form without an hx-disabled-elt guard", async () => {
 		const { body, document } = await page();
 		const { form, button } = guarded(null);
-		const ctx = dropped(form, button);
-		fire(document, "htmx:error", {
-			ctx,
-			error: new TypeError("Failed to fetch"),
-		});
-		document.activeElement = body;
-		finish(document, ctx);
+		const detail = droppedReq(form, button);
+		finish(document, detail);
 		button.disabled = false;
+		document.activeElement = body;
+		fire(document, "htmx:sendError", detail);
 		await Promise.resolve();
 		expect(document.activeElement).toBe(body);
 	});
@@ -2146,9 +2124,9 @@ describe("focus on a guarded button that a failed request turned back on", () =>
 	it("leaves focus alone after a successful request", async () => {
 		const { body, document } = await page();
 		const { form, button } = guarded();
-		const ctx = dropped(form, button);
+		const detail = droppedReq(form, button);
 		document.activeElement = body;
-		finish(document, ctx);
+		finish(document, detail);
 		button.disabled = false;
 		await Promise.resolve();
 		expect(document.activeElement).toBe(body);
@@ -2360,7 +2338,7 @@ describe("a phone sheet's room follows the toasts on screen", () => {
 		const { body, document, toasts, documentElement } = await page();
 		undoToast(body);
 		toasts.offsetHeight = 146;
-		fire(document, "htmx:error", dropped("POST"));
+		fire(document, "htmx:sendError", dropped("POST"));
 		const undo = present(toasts.children[0]);
 		const error = present(toasts.children[1]);
 		expect(toasts.children).toHaveLength(2);
@@ -2375,7 +2353,7 @@ describe("a phone sheet's room follows the toasts on screen", () => {
 		const { body, document, toasts, documentElement } = await page();
 		undoToast(body);
 		toasts.offsetHeight = 146;
-		fire(document, "htmx:error", dropped("POST"));
+		fire(document, "htmx:sendError", dropped("POST"));
 		vi.advanceTimersByTime(4000);
 		expect(toasts.children).toHaveLength(1);
 		expect(documentElement.style.values.get(TOASTS_HEIGHT)).toBe("146px");
@@ -2390,7 +2368,7 @@ describe("a phone sheet's room follows the toasts on screen", () => {
 
 		undoToast(body);
 		toasts.offsetHeight = 146;
-		fire(document, "htmx:error", dropped("POST"));
+		fire(document, "htmx:sendError", dropped("POST"));
 		expect(documentElement.style.values.get(TOASTS_HEIGHT)).toBe("146px");
 		// The toasts wrap or the phone turns: the observer on #toasts measures again.
 		const observer = observerOf(resizeObservers, toasts);
@@ -2432,8 +2410,8 @@ describe("a phone sheet's room follows the toasts on screen", () => {
 });
 
 // #456: Older and Newer in Select mode. The reply's first tick is autofocus, but htmx hides a list load's rows until
-// the load ends, so htmx's own focus during the swap does nothing. htmx takes the load's class off the form after its
-// htmx:finally:request event, so toast.js focuses the tick on the next frame, once it can take focus.
+// the load ends, so htmx's own focus during the swap does nothing. htmx takes the load's class off the form before its
+// htmx:afterRequest event, so toast.js focuses the tick on the next frame, once it can take focus.
 describe("the first tick after Older or Newer in Select mode (#456)", () => {
 	/** A list reply's results, as the reply to Older or Newer draws them: the first row's tick is autofocus. */
 	const listReply = () => {
@@ -2463,30 +2441,32 @@ describe("the first tick after Older or Newer in Select mode (#456)", () => {
 		};
 	};
 
-	/**
-	 * htmx's event once a request has ended: its ctx has the status it ended with, the element it swapped, and the
-	 * swap and response htmx gave it. A list htmx swapped in is "innerHTML show:top" (the page links' hx-swap). A 500
-	 * is swap "none" (Layout's noSwap), and its status is still "swapped".
-	 */
+	/** htmx 2's htmx:afterRequest once a request has ended, with target and whether the swap succeeded. */
 	const requestEnded = (
 		document: EventTarget,
 		target: FakeNode,
 		{
-			status = "swapped",
+			successful = true,
 			swap = "innerHTML show:top",
 			code = 200,
-		}: { status?: string; swap?: string; code?: number } = {},
-	) =>
-		fire(document, "htmx:finally:request", {
-			ctx: { status, target, swap, response: { status: code } },
+		}: { successful?: boolean; swap?: string; code?: number } = {},
+	) => {
+		const elt = new FakeNode("a");
+		if (swap) elt.setAttribute("hx-swap", swap);
+		fire(document, "htmx:afterRequest", {
+			elt,
+			target,
+			successful,
+			xhr: { status: code },
+			requestConfig: { elt, verb: "get" },
 		});
+	};
 
 	it("focuses the first tick on the next frame, after the load's class is off the form", async () => {
 		const { document } = await page();
 		const runFrames = stubFrames();
 		const { results, tick } = listReply();
 		requestEnded(document, results);
-		// htmx takes the load's class off the form after this event, so the tick is still hidden now.
 		expect(document.activeElement).not.toBe(tick);
 		runFrames();
 		expect(document.activeElement).toBe(tick);
@@ -2510,7 +2490,7 @@ describe("the first tick after Older or Newer in Select mode (#456)", () => {
 		const { results } = listReply();
 		const elsewhere = new FakeNode("input");
 		document.activeElement = elsewhere;
-		requestEnded(document, results, { status: "error: AbortError" });
+		requestEnded(document, results, { successful: false });
 		expect(document.activeElement).toBe(elsewhere);
 	});
 
@@ -2532,7 +2512,11 @@ describe("the first tick after Older or Newer in Select mode (#456)", () => {
 		const { results } = listReply();
 		const older = new FakeNode("a");
 		document.activeElement = older;
-		requestEnded(document, results, { swap: "none", code: 500 });
+		requestEnded(document, results, {
+			successful: false,
+			swap: "none",
+			code: 500,
+		});
 		runFrames();
 		expect(document.activeElement).toBe(older);
 	});
@@ -2543,7 +2527,11 @@ describe("the first tick after Older or Newer in Select mode (#456)", () => {
 		const { results, tick } = listReply();
 		// Safari leaves focus on the body after a mouse click on a link it doesn't focus.
 		document.activeElement = document.body;
-		requestEnded(document, results, { swap: "none", code: 500 });
+		requestEnded(document, results, {
+			successful: false,
+			swap: "none",
+			code: 500,
+		});
 		runFrames();
 		expect(document.activeElement).not.toBe(tick);
 		expect(document.activeElement).toBe(document.body);
@@ -2562,13 +2550,20 @@ describe("Select all's focus when a count reply swaps it (#475)", () => {
 		return node;
 	};
 
-	/** The events htmx sends around one swap: before it swaps (focus as it was), then once every task has landed. */
+	/** The events htmx 2 sends around one swap: beforeSwap, then afterSwap. */
 	const swapEvents = (document: EventTarget) => {
-		const ctx = { target: new FakeNode("p") };
+		const xhr = { status: 200 };
+		const target = new FakeNode("p");
 
 		return {
-			before: () => fire(document, "htmx:before:swap", { ctx, tasks: [] }),
-			after: () => fire(document, "htmx:after:swap", { ctx }),
+			before: () =>
+				fire(document, "htmx:beforeSwap", {
+					xhr,
+					target,
+					shouldSwap: true,
+					isError: false,
+				}),
+			after: () => fire(document, "htmx:afterSwap", { xhr, target }),
 		};
 	};
 
@@ -2713,5 +2708,116 @@ describe("an Undo toast's swap target (#842 round 2)", () => {
 		expect(form.getAttribute("hx-target")).toBe("#organize-page");
 		expect(form.getAttribute("hx-select")).toBe("#organize-page");
 		expect(form.getAttribute("hx-swap")).toBe("outerHTML");
+	});
+});
+
+describe("htmx:beforeSwap status policy and Idiomorph <details open> preservation", () => {
+	it.each([204, 304, 401, 403, 500, 503, 504])(
+		"sets shouldSwap = false for status %i",
+		async (code) => {
+			const { document } = await page();
+			const detail: HtmxDetail = {
+				xhr: { status: code },
+				shouldSwap: true,
+				isError: code >= 400,
+			};
+
+			fire(document, "htmx:beforeSwap", detail);
+			expect(detail.shouldSwap).toBe(false);
+		},
+	);
+
+	it.each([400, 404, 422, 502])(
+		"allows server-rendered status %i to swap and clears isError unless data-quiet",
+		async (code) => {
+			const { document } = await page();
+			const normal: HtmxDetail = {
+				elt: new FakeNode("form"),
+				xhr: { status: code },
+				shouldSwap: false,
+				isError: true,
+			};
+
+			fire(document, "htmx:beforeSwap", normal);
+			expect(normal.shouldSwap).toBe(true);
+			expect(normal.isError).toBe(false);
+
+			const quiet = new FakeNode("section");
+			quiet.setAttribute("data-quiet", "");
+			const quietDetail: HtmxDetail = {
+				elt: quiet,
+				xhr: { status: code },
+				shouldSwap: false,
+				isError: true,
+			};
+
+			fire(document, "htmx:beforeSwap", quietDetail);
+			expect(quietDetail.shouldSwap).toBe(false);
+			expect(quietDetail.isError).toBe(true);
+		},
+	);
+
+	it("configures Idiomorph.defaults.callbacks.beforeAttributeUpdated to preserve <details open>", async () => {
+		const beforeAttributeUpdated = vi.fn(
+			(_name: string, _node: FakeNode) => true,
+		);
+		const Idiomorph = {
+			defaults: {
+				callbacks: {
+					beforeAttributeUpdated,
+				},
+			},
+		};
+
+		vi.stubGlobal("Idiomorph", Idiomorph);
+		await page();
+		const details = new FakeNode("details");
+		const div = new FakeNode("div");
+		expect(
+			Idiomorph.defaults.callbacks.beforeAttributeUpdated("open", details),
+		).toBe(false);
+		expect(
+			Idiomorph.defaults.callbacks.beforeAttributeUpdated("class", details),
+		).toBe(true);
+		expect(
+			Idiomorph.defaults.callbacks.beforeAttributeUpdated("open", div),
+		).toBe(true);
+	});
+
+	it("clears queuedRequests in capture phase on htmx:abort before htmx aborts the active xhr (#471)", async () => {
+		const { document } = await page();
+		const elt = new FakeNode("form");
+		const internalData = { queuedRequests: [() => {}] };
+		Object.assign(elt, { "htmx-internal-data": internalData });
+
+		fire(document, "htmx:abort", { elt });
+		expect(internalData.queuedRequests).toEqual([]);
+
+		// No-op when elt has no htmx-internal-data.
+		expect(() =>
+			fire(document, "htmx:abort", { elt: new FakeNode("form") }),
+		).not.toThrow();
+	});
+
+	it("restores SubmitEvent.submitter parameter in htmx:configRequest when focusout cleared lastButtonClicked (#674)", async () => {
+		const { document } = await page();
+		const submitter = new FakeNode("button");
+		submitter.setAttribute("name", "remove");
+		submitter.value = "dana@example.com";
+
+		const params: Record<string, string> = {};
+		fire(document, "htmx:configRequest", {
+			parameters: params,
+			triggeringEvent: { submitter },
+		} as unknown as HtmxDetail);
+		expect(params.remove).toBe("dana@example.com");
+
+		// Does not overwrite an already-present parameter.
+		const existing: Record<string, string> = { remove: "other@example.com" };
+		fire(document, "htmx:configRequest", {
+			parameters: existing,
+			triggeringEvent: { submitter },
+		} as unknown as HtmxDetail);
+		expect(existing.remove).toBe("other@example.com");
 	});
 });

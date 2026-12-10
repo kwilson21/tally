@@ -1,9 +1,82 @@
 // Shows HX-Trigger "toast" messages and speaks "announce" messages to screen readers.
 // Text only (textContent), never HTML.
-// A request that fails says so too (spec §8.5, decision 72): see the htmx:error listeners below. A switch whose
+// A request that fails says so too (spec §8.5, decision 72): see the htmx error listeners below. A switch whose
 // auto-save fails goes back to how the page drew it, when its form carries data-switches-revert.
 (() => {
+	// Keep <details open> state intact across Idiomorph morph swaps (#661, #1191).
+	if (globalThis.Idiomorph?.defaults?.callbacks) {
+		const prevBeforeAttr =
+			globalThis.Idiomorph.defaults.callbacks.beforeAttributeUpdated;
+		globalThis.Idiomorph.defaults.callbacks.beforeAttributeUpdated = (
+			attributeName,
+			node,
+			mutationType,
+		) => {
+			if (
+				attributeName === "open" &&
+				(node?.localName === "details" || node?.tagName === "DETAILS")
+			) {
+				return false;
+			}
+			return prevBeforeAttr?.(attributeName, node, mutationType);
+		};
+	}
 	const DISPLAY_MS = 4000;
+	// Settle swaps synchronously so [autofocus] and htmx:afterSettle run immediately (no .htmx-settling delay).
+	if (globalThis.htmx?.config) globalThis.htmx.config.defaultSettleDelay = 0;
+
+	// Work around idiomorph@0.8.0's isInlineSwap bug: createMorphConfig("innerHTML") returns undefined, so
+	// `config?.morphStyle == null` wrongly returned true for non-morph swaps and nested OOB innerHTML targets.
+	if (globalThis.htmx?.defineExtension && globalThis.Idiomorph) {
+		globalThis.htmx.defineExtension("morph", {
+			isInlineSwap(swapStyle) {
+				return swapStyle === "morph" || swapStyle === "morph:outerHTML";
+			},
+			handleSwap(swapStyle, target, fragment) {
+				if (swapStyle === "morph" || swapStyle === "morph:outerHTML") {
+					return globalThis.Idiomorph.morph(target, fragment.children, {
+						morphStyle: "outerHTML",
+					});
+				}
+				if (swapStyle === "morph:innerHTML") {
+					return globalThis.Idiomorph.morph(target, fragment.children, {
+						morphStyle: "innerHTML",
+					});
+				}
+			},
+		});
+	}
+
+	// Work around htmx 2's hx-sync="...:replace" bug (#471): htmx:abort aborts the active xhr without clearing
+	// queuedRequests first, so xhr.onabort's endRequestLock() immediately starts a stale queued request (e.g. a
+	// count) and steals the lock before the replacing request runs. Clear queuedRequests in the capture phase
+	// right before htmx's bubble listener aborts the active xhr (Node's EventTarget in unit tests lacks capture).
+	const clearQueuedOnAbort = (event) => {
+		const elt = event.detail?.elt ?? event.target;
+		const data = elt?.["htmx-internal-data"];
+
+		if (data?.queuedRequests) data.queuedRequests = [];
+	};
+	try {
+		document.addEventListener("htmx:abort", clearQueuedOnAbort, true);
+	} catch {
+		document.addEventListener("htmx:abort", clearQueuedOnAbort);
+	}
+
+	// Work around htmx 2 losing SubmitEvent.submitter on queued form submits (#674): when an earlier queued
+	// swap moves focus (focusout clears lastButtonClicked), htmx's getInputValues drops the submitter's name/value.
+	// Restore the clicked submitter's parameter in htmx:configRequest if it isn't already present.
+	document.addEventListener("htmx:configRequest", (event) => {
+		const submitter = event.detail?.triggeringEvent?.submitter;
+		const name = submitter?.getAttribute?.("name");
+
+		if (
+			name &&
+			event.detail?.parameters &&
+			event.detail.parameters[name] === undefined
+		)
+			event.detail.parameters[name] = submitter.value ?? "";
+	});
 	// The longest an Undo stays open, as src/undo.ts says it (test/undo-window.test.ts checks they match). The server
 	// sends the time left; this only keeps a wrong header from holding a toast open longer than the window.
 	const UNDO_MAX_MS = 10_000;
@@ -51,8 +124,8 @@
 	const undoButtons = new WeakMap();
 
 	// Toasts clear Select mode's action bar by its measured height, set on #toasts. (The toasts' own
-	// height goes on the root element instead: see measureToasts.) htmx 4 fires HX-Trigger after
-	// `await this.swap(ctx)`, so the bar measured is the swapped-in one. The observer's callback only
+	// height goes on the root element instead: see measureToasts.) htmx fires HX-Trigger before
+	// swapping, and measures again on resize. The observer's callback only
 	// measures again: calling observe() there would repeat its first notification every frame.
 	function measureSelectionBar() {
 		const region = document.getElementById("toasts");
@@ -148,24 +221,25 @@
 	// event is synchronous.
 	let lastToast = null;
 	// A saved row's mark (P119 A, #71, #597) belongs to one toast, the toast of the save that gave it. A reply's marks go
-	// to the toast its own HX-Trigger made, which htmx sends just before that reply's htmx:finally:request. So each mark
+	// to the toast its own HX-Trigger made, which htmx sends just before that reply's swap and htmx:afterRequest. So each mark
 	// belongs to the reply whose swap drew it, and a mark no reply drew goes to the next toast. A reply that sends no
 	// toast gives its marks to none, and they stay until the CSS hides .saved-tick by itself. A plain or error
 	// toast ends the marks of the plain toasts it replaces; an Undo toast is never replaced early, so its mark runs its
 	// own ten seconds, and a later toast leaves it alone. The Likely sheet's close morphs its row back to the mark, but
-	// that row's toast is gone by then (endedMarks), so htmx's finally strips the mark before anything paints it. That
+	// that row's toast is gone by then (endedMarks), so htmx's afterRequest strips the mark before anything paints it. That
 	// strip is unchanged. A reply's own mark is a new node, never in endedMarks, so it stays.
 	const SAVED_ROWS = ".row-saved, .row-saved-undo";
 	const savedRows = () => document.querySelectorAll(SAVED_ROWS);
 	const markOwner = new WeakMap();
 	const toastMarks = new WeakMap();
 	const endedMarks = new WeakSet();
-	// Which reply each swap task belongs to, the marks each reply's swaps drew, and every mark a reply drew. turnToast
+	// The marks each reply's swaps drew (keyed by xhr), and every mark a reply drew. turnToast
 	// is the toast the "toast" event just made, for as long as that htmx run lasts (a microtask clears it).
-	const taskReply = new WeakMap();
 	const replyMarks = new WeakMap();
 	const drawnMarks = new WeakSet();
 	let turnToast = null;
+	let turnUndoButton = null;
+	let turnUndoDone = false;
 
 	// Ends the marks a toast owns when it goes. The owner check matters: a replaced toast's late timer must not strip a
 	// row a newer toast has claimed.
@@ -183,36 +257,35 @@
 		}
 	}
 
-	document.addEventListener("htmx:before:swap", (event) => {
-		const { ctx, tasks = [] } = event.detail ?? {};
+	function collectMarks(event) {
+		const xhr = event.detail?.xhr;
 
-		for (const task of tasks) taskReply.set(task, ctx);
-	});
-	document.addEventListener("htmx:before:settle", (event) => {
-		const ctx = taskReply.get(event.detail?.task);
+		if (!xhr) return;
+		const root =
+			event.target?.nodeType === 1 ? event.target : event.detail?.target;
 
-		if (!ctx) return;
-		const rows = replyMarks.get(ctx) ?? [];
-		replyMarks.set(ctx, rows);
+		if (root?.nodeType !== 1) return;
+		const rows = replyMarks.get(xhr) ?? [];
+		replyMarks.set(xhr, rows);
 
 		// A text node has no marks. An element's own mark, and every mark inside it, is drawn by this reply.
-		for (const node of event.detail.newContent ?? []) {
-			if (node.nodeType !== 1) continue;
-			const marked = [...node.querySelectorAll(SAVED_ROWS)];
+		const marked = [...root.querySelectorAll(SAVED_ROWS)];
 
-			if (node.matches(SAVED_ROWS)) marked.unshift(node);
+		if (root.matches(SAVED_ROWS)) marked.unshift(root);
 
-			for (const row of marked) {
-				rows.push(row);
-				drawnMarks.add(row);
-			}
+		for (const row of marked) {
+			if (!rows.includes(row)) rows.push(row);
+			drawnMarks.add(row);
 		}
-	});
-	document.addEventListener("htmx:finally:request", (event) => {
-		const ctx = event.detail?.ctx;
+	}
+	document.addEventListener("htmx:afterSwap", collectMarks);
+	document.addEventListener("htmx:afterSettle", collectMarks);
+	document.addEventListener("htmx:afterRequest", (event) => {
+		const xhr = event.detail?.xhr;
 		// The reply's marks go to the toast its trigger made, when its run made one. A reply with no toast hands over none.
-		const rows = replyMarks.get(ctx);
-		replyMarks.delete(ctx);
+		const rows = xhr ? replyMarks.get(xhr) : undefined;
+
+		if (xhr) replyMarks.delete(xhr);
 
 		if (rows && turnToast)
 			for (const row of rows) {
@@ -220,6 +293,18 @@
 				endedMarks.delete(row);
 				toastMarks.get(turnToast)?.push(row);
 			}
+
+		if (turnToast) {
+			measureSelectionBar();
+			barSize?.disconnect();
+			const bar = document.getElementById("selection-bar");
+
+			if (bar) barSize?.observe(bar);
+
+			if (turnUndoButton?.isConnected && !turnUndoButton.disabled)
+				turnUndoButton.focus();
+			else if (turnUndoDone && focusLost()) focusHeading();
+		}
 
 		for (const row of savedRows())
 			if (endedMarks.has(row))
@@ -260,8 +345,14 @@
 		const toast = document.createElement("div");
 		lastToast = toast;
 		turnToast = toast;
+		turnUndoButton = null;
+		turnUndoDone = Boolean(undoDone);
 		queueMicrotask(() => {
-			if (turnToast === toast) turnToast = null;
+			if (turnToast === toast) {
+				turnToast = null;
+				turnUndoButton = null;
+				turnUndoDone = false;
+			}
 		});
 		// Marks no reply drew and no toast owns are taken here, such as a mark on the page as it loaded. A mark a reply drew
 		// waits for that reply's own toast, which takes it in the finally listener above.
@@ -381,7 +472,10 @@
 			// The swap that removed the delete's sheet left focus nowhere, so focus moves to Undo and a keyboard
 			// user can press it at once. The HX-Trigger runs after the swap (htmx's finally), so this wins over
 			// any autofocus the swap set.
-			if (!passive) undoButton?.focus();
+			if (!passive) {
+				turnUndoButton = undoButton;
+				undoButton?.focus();
+			}
 		}
 
 		setTimeout(
@@ -407,46 +501,63 @@
 
 	// A failed request shows an error toast, and the page is left as it is, so an open sheet keeps
 	// what was typed (a switch's form is the one exception: failed() resets it to the drawn state).
-	// htmx 4's names: htmx:error is a request that never got an answer (the network
-	// dropped, or it timed out); htmx:response:error is any 4xx or 5xx reply, and only a 500 is a failure here: it's
-	// what an unhandled error sends, and Layout's noSwap keeps it out of the page. Every other 4xx
-	// and 5xx carries its own message on purpose, such as a field's error (422) or a bank that
-	// couldn't be reached (502), so it's swapped in and says its own words. The words follow what
-	// was being done: a GET (a filter, opening a sheet) couldn't load; anything else couldn't save.
+	// htmx 2's names: htmx:sendError and htmx:timeout are requests that never got an answer (the network
+	// dropped, or it timed out); htmx:responseError is any 4xx or 5xx reply left marked as an error, and
+	// htmx:beforeSwap keeps 204, 304, 500, and edge 401/403/503/504 out of the page while swapping
+	// server-rendered 4xx/502 messages (such as a 422 field error or a 502 unreachable bank) cleanly.
+	// The words follow what was being done: a GET (a filter, opening a sheet) couldn't load; anything else couldn't save.
 	// The events go to document, because htmx sends them there when their element has left the
 	// page. Several at once (queued taps on a dead connection) show one toast, not a stack: an
 	// identical failure within a second is dropped only while its own toast is still on screen. Once
 	// another toast has replaced it, or a body swap has removed it, the failure is said again. So a
 	// retry that fails a couple of seconds later is a new failure too: it replaces the toast with a
 	// fresh alert (a screen reader hears it again) and a fresh 4 seconds.
-	// A button that a form's hx-disable turned off for the request is focused again once htmx turns it back
-	// on (see htmx:finally:request), so a keyboard user keeps their place after a failure (#460).
+	// A button that a form's hx-disabled-elt turned off for the request is focused again once htmx turns it back
+	// on, so a keyboard user keeps their place after a failure (#460).
 	const BURST_MS = 1000;
 	// The newest failure: its words, when it was said, and its toast. One record is enough, since only
 	// the newest plain or error toast is ever on screen.
 	let lastFailure = null;
-	// The guarded button each failed request sent, keyed by the request's ctx.
-	const guardedButtons = new WeakMap();
 
-	function failed(ctx) {
+	function failed(detail) {
+		const elt = detail?.elt ?? detail?.requestConfig?.elt;
 		// A request from an element that is data-quiet says nothing when it fails: the Your banks list polls every 5 seconds
 		// while a bank is read, and its next tick tries again (P140 A). Every other failed load still says so.
-		if (ctx?.sourceElement?.hasAttribute?.("data-quiet")) return;
+		if (elt?.hasAttribute?.("data-quiet")) return;
 		// A switch whose auto-save failed goes back to how the page drew it (#606): its form opts in with
-		// data-switches-revert, and reset() puts each control back to its drawn (default) state. Other forms keep what
-		// was typed (decision 72). The request's form is set by htmx; a switch's closest form covers a request without one.
-		const form = ctx?.request?.form ?? ctx?.sourceElement?.closest?.("form");
+		// data-switches-revert, and reset() puts each control back to its drawn (default) state.
+		const form = elt?.form ?? elt?.closest?.("form");
 
 		if (form?.hasAttribute?.("data-switches-revert")) form.reset();
 
+		const submitter =
+			detail?.requestConfig?.triggeringEvent?.submitter ??
+			(elt?.tagName === "BUTTON" ? elt : null);
+
 		if (
-			ctx?.sourceElement?.hasAttribute?.("hx-disable") &&
-			ctx.request?.submitter
-		)
-			guardedButtons.set(ctx, ctx.request.submitter);
+			(elt?.hasAttribute?.("hx-disabled-elt") ||
+				elt?.closest?.("[hx-disabled-elt]")) &&
+			submitter
+		) {
+			// htmx turns the guarded buttons back on in the same turn (right after responseError or before sendError),
+			// so the focus waits for that turn to end. It checks the button then: a button another request still holds
+			// disabled stays disabled (htmx counts its disables) and is not focused, nor one that has left the page,
+			// nor one the person has moved focus away from.
+			queueMicrotask(() => {
+				const active = document.activeElement;
+
+				if (
+					submitter.isConnected &&
+					!submitter.disabled &&
+					(!active || active === document.body)
+				)
+					submitter.focus();
+			});
+		}
+
 		// An Undo request that failed turns its button back on while its toast is still up: the error toast
-		// says to try again. The request's source element is the Undo form (htmx 4's ctx.sourceElement).
-		const undo = undoButtons.get(ctx?.sourceElement);
+		// says to try again. The request's source element is the Undo form (elt).
+		const undo = undoButtons.get(elt);
 
 		if (undo && document.getElementById("toasts")?.contains(undo.toast)) {
 			undo.button.disabled = false;
@@ -461,7 +572,7 @@
 		}
 
 		const message =
-			String(ctx?.request?.method).toUpperCase() === "GET"
+			String(detail?.requestConfig?.verb).toUpperCase() === "GET"
 				? COULDNT_LOAD
 				: COULDNT_SAVE;
 
@@ -480,67 +591,46 @@
 		lastFailure = { message, at: now, toast: lastToast };
 	}
 
-	// htmx 4 aborts a request that timed out exactly as it aborts one that was replaced (hx-sync) or
-	// cancelled (htmx:abort): ctx.request.abort(), an AbortError with no reason and no timeout event
-	// of its own. So Layout turns htmx's own timeout off (defaultTimeout: 0) and the 60 seconds are
-	// kept here: when a request's timer fires it is marked as timed out, then aborted, and only a
-	// marked request's AbortError is a failure. The timer stops when the request ends.
+	// Turn htmx's own timeout off (timeout: 0 in layout.tsx) and keep the 60 seconds here: when a request's
+	// timer fires it is marked as timed out, then aborted, and only a marked request's htmx:sendAbort is a
+	// failure (a request replaced by hx-sync or cancelled is ignored). The timer stops when the request ends.
 	const REQUEST_TIMEOUT_MS = 60000;
 	const timers = new Map();
 	const timedOut = new WeakSet();
-	document.addEventListener("htmx:before:request", (event) => {
-		const ctx = event.detail?.ctx;
+	document.addEventListener("htmx:beforeRequest", (event) => {
+		const xhr = event.detail?.xhr;
 
-		if (!ctx) return;
-		clearTimeout(timers.get(ctx));
+		if (!xhr) return;
+		clearTimeout(timers.get(xhr));
 		timers.set(
-			ctx,
+			xhr,
 			setTimeout(() => {
-				timedOut.add(ctx);
-				ctx.request?.abort?.();
+				timedOut.add(xhr);
+				xhr.abort?.();
 			}, REQUEST_TIMEOUT_MS),
 		);
 	});
-	document.addEventListener("htmx:finally:request", (event) => {
-		const ctx = event.detail?.ctx;
+	document.addEventListener("htmx:afterRequest", (event) => {
+		const xhr = event.detail?.xhr;
 
-		if (!ctx) return;
-		clearTimeout(timers.get(ctx));
-		timers.delete(ctx);
-		const button = guardedButtons.get(ctx);
-
-		if (button) {
-			guardedButtons.delete(ctx);
-			// htmx turns the guarded buttons back on right after this event, in the same turn, so the focus waits
-			// for that turn to end. It checks the button then: a button another request still holds disabled stays
-			// disabled (htmx counts its disables) and is not focused, nor one that has left the page, nor one the
-			// person has moved focus away from.
-			queueMicrotask(() => {
-				const active = document.activeElement;
-
-				if (
-					button.isConnected &&
-					!button.disabled &&
-					(!active || active === document.body)
-				)
-					button.focus();
-			});
-		}
+		if (!xhr) return;
+		clearTimeout(timers.get(xhr));
+		timers.delete(xhr);
 	});
 	// Older and Newer in Select mode (#456): the reply's first tick is autofocus, but the rows stay hidden until the
 	// load ends, so the tick is focused on the next frame. Only a list htmx swapped in counts: a count's reply, or a
-	// 500 that Layout's noSwap keeps out, leaves focus alone. And only when focus went with the replaced page link:
+	// 500 that htmx:beforeSwap keeps out, leaves focus alone. And only when focus went with the replaced page link:
 	// a person who moved to a filter during the load stays there.
-	document.addEventListener("htmx:finally:request", (event) => {
-		const ctx = event.detail?.ctx;
+	document.addEventListener("htmx:afterRequest", (event) => {
+		const detail = event.detail;
 
 		if (
-			ctx?.status !== "swapped" ||
-			ctx.swap === "none" ||
-			ctx.target?.id !== "results"
+			!detail?.successful ||
+			detail.target?.id !== "results" ||
+			detail.elt?.getAttribute?.("hx-swap") === "none"
 		)
 			return;
-		const list = ctx.target;
+		const list = detail.target;
 		requestAnimationFrame(() => {
 			if (!focusLost()) return;
 			list.querySelector("input[name=ids][autofocus]")?.focus();
@@ -555,37 +645,61 @@
 	const selectAllSwaps = new WeakSet();
 	const NO_SWAP_EDGE_ERRORS = new Set([401, 403, 503, 504]);
 
-	document.addEventListener("htmx:before:swap", (event) => {
-		const ctx = event.detail?.ctx;
+	document.addEventListener("htmx:beforeSwap", (event) => {
+		const detail = event.detail;
 
-		if (NO_SWAP_EDGE_ERRORS.has(ctx?.response?.status)) {
-			event.preventDefault();
+		if (!detail) return;
+		const xhr = detail.xhr;
+		const status = xhr?.status ?? 0;
+		const elt = detail.requestConfig?.elt ?? detail.elt;
 
-			return;
+		if (
+			status === 204 ||
+			status === 304 ||
+			status === 500 ||
+			NO_SWAP_EDGE_ERRORS.has(status)
+		) {
+			detail.shouldSwap = false;
+		} else if (status >= 400) {
+			const quiet = elt?.hasAttribute?.("data-quiet") ?? false;
+			detail.shouldSwap = !quiet;
+
+			if (detail.shouldSwap) detail.isError = false;
 		}
 
-		if (ctx && document.activeElement?.id === "select-all-link")
-			selectAllSwaps.add(ctx);
+		if (xhr && document.activeElement?.id === "select-all-link")
+			selectAllSwaps.add(xhr);
 	});
-	document.addEventListener("htmx:after:swap", (event) => {
-		const ctx = event.detail?.ctx;
+	document.addEventListener("htmx:afterSwap", (event) => {
+		const xhr = event.detail?.xhr;
 
-		if (!ctx || !selectAllSwaps.has(ctx) || !focusLost()) return;
+		if (!xhr || !selectAllSwaps.has(xhr) || !focusLost()) return;
+		selectAllSwaps.delete(xhr);
 		document.getElementById("select-all-link")?.focus({ preventScroll: true });
 	});
-	document.addEventListener("htmx:error", (event) => {
-		const { ctx, error } = event.detail ?? {};
+	document.addEventListener("htmx:sendError", (event) => {
+		const detail = event.detail;
 
-		// Only a request has a ctx; htmx also reports a bug in someone's hx-on handler this way.
-		if (!ctx) return;
+		if (!detail?.xhr && !detail?.requestConfig) return;
+		failed(detail);
+	});
+	document.addEventListener("htmx:timeout", (event) => {
+		const detail = event.detail;
+
+		if (!detail?.xhr && !detail?.requestConfig) return;
+		failed(detail);
+	});
+	document.addEventListener("htmx:sendAbort", (event) => {
+		const detail = event.detail;
+		const xhr = detail?.xhr;
 
 		// A request replaced by a newer one, or cancelled, is not a failure; a timeout is.
-		if (error?.name === "AbortError" && !timedOut.has(ctx)) return;
-		failed(ctx);
+		if (!xhr || !timedOut.has(xhr)) return;
+		failed(detail);
 	});
-	document.addEventListener("htmx:response:error", (event) => {
-		const { ctx } = event.detail ?? {};
-		const code = ctx?.response?.status;
+	document.addEventListener("htmx:responseError", (event) => {
+		const detail = event.detail;
+		const code = detail?.xhr?.status;
 
 		if (
 			code === 401 ||
@@ -594,7 +708,7 @@
 			code === 503 ||
 			code === 504
 		)
-			failed(ctx);
+			failed(detail);
 	});
 
 	// A normal form redirect carries the same feedback as an HTMX response.

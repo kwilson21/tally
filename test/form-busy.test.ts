@@ -39,13 +39,13 @@ describe("htmx posting forms", () => {
 		const sheet = await get("/budget/1");
 		const forms = htmxForms(sheet);
 		expect(forms).toHaveLength(1);
-		expect(forms[0]).toContain('hx-disable="findAll button[type=submit]"');
+		expect(forms[0]).toContain('hx-disabled-elt="find button[type=submit]"');
 		expect(forms[0]).toContain("Saving…");
 
 		const adjust = await get("/?adjust=1");
 
 		for (const form of htmxForms(adjust)) {
-			expect(form).not.toContain("hx-disable");
+			expect(form).not.toContain("hx-disabled-elt");
 			expect(form).not.toContain("button-spinner");
 		}
 	});
@@ -74,7 +74,7 @@ describe("htmx posting forms", () => {
 		]) {
 			expect(html).toMatch(
 				new RegExp(
-					`<button[^>]*id="${actionId}"[^>]*hx-disable="#cat-[0-9]+-form button\\[type=submit\\]"`,
+					`<button[^>]*id="${actionId}"[^>]*hx-disabled-elt="#cat-[0-9]+-form button\\[type=submit\\]"`,
 				),
 			);
 		}
@@ -99,7 +99,7 @@ describe("htmx posting forms", () => {
 		expect(forms).toHaveLength(1);
 		expect(forms[0]).toContain('hx-post="/transactions/organize"');
 		expect(forms[0]).toContain(
-			'hx-disable="#organize-page button[type=submit]"',
+			'hx-disabled-elt="#organize-page button[type=submit]"',
 		);
 		expect(forms[0]).toContain('hx-sync="#organize-page:drop"');
 	});
@@ -112,7 +112,9 @@ describe("htmx posting forms", () => {
 		const html = await get(`/transactions/${transaction?.id}`);
 		const forms = htmxForms(html);
 		expect(forms).toHaveLength(1);
-		expect(forms[0]).toContain('hx-disable="findAll button[type=submit]"');
+		expect(forms[0]).toContain(
+			'hx-disabled-elt="#edit-panel-form button[type=submit]"',
+		);
 		expect(forms[0]).toContain("Saving…");
 	});
 });

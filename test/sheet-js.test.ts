@@ -311,12 +311,12 @@ function closeSheet(parts: Page & { document: EventTarget }) {
 }
 
 function settle(doc: EventTarget) {
-	doc.dispatchEvent(new Event("htmx:after:settle", { bubbles: true }));
+	doc.dispatchEvent(new Event("htmx:afterSettle", { bubbles: true }));
 }
 
 /** htmx has put a swap's new content in place: the event sheet.js also listens for, as settle is. */
 function swap(doc: EventTarget) {
-	doc.dispatchEvent(new Event("htmx:after:swap", { bubbles: true }));
+	doc.dispatchEvent(new Event("htmx:afterSwap", { bubbles: true }));
 }
 
 function keydown(

@@ -989,7 +989,7 @@ describe("the notify control's setup on a page", () => {
 		const { dom, getSubscription } = await page();
 		const before = getSubscription.mock.calls.length;
 		const swapped = drawControl(dom);
-		dom.dispatchEvent({ type: "htmx:after:process", target: swapped });
+		dom.dispatchEvent({ type: "htmx:afterProcessNode", target: swapped });
 		await flush();
 		expect(getSubscription.mock.calls.length).toBe(before + 1);
 		expect(swapped.hasAttribute("data-notify-ready")).toBe(true);
@@ -998,8 +998,8 @@ describe("the notify control's setup on a page", () => {
 	it("does not set a control up twice, however often htmx processes the page", async () => {
 		const { dom, getSubscription } = await page();
 		const calls = getSubscription.mock.calls.length;
-		dom.dispatchEvent({ type: "htmx:after:process" });
-		dom.dispatchEvent({ type: "htmx:after:process" });
+		dom.dispatchEvent({ type: "htmx:afterProcessNode" });
+		dom.dispatchEvent({ type: "htmx:afterProcessNode" });
 		await flush();
 		expect(getSubscription.mock.calls.length).toBe(calls);
 	});

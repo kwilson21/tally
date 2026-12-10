@@ -511,7 +511,9 @@ describe("Organize: the card above the chips", () => {
 
 		for (const form of forms) {
 			expect(form).toContain('hx-sync="#organize-page:drop"');
-			expect(form).toContain('hx-disable="#organize-page button[type=submit]"');
+			expect(form).toContain(
+				'hx-disabled-elt="#organize-page button[type=submit]"',
+			);
 		}
 	});
 

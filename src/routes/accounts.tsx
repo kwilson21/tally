@@ -808,7 +808,7 @@ function DisconnectPage({
 				action={url}
 				class="mt-8"
 				hx-post={url}
-				hx-disable="findAll button[type=submit]"
+				hx-disabled-elt="find button[type=submit]"
 				hx-target="#main"
 				hx-select="#main"
 				hx-swap="outerHTML"

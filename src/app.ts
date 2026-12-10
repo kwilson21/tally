@@ -83,7 +83,7 @@ export type ScheduledEnv = PlaidEnv & {
 
 const RECONNECT_EMAIL_CRON = "0 10 * * *";
 
-/** Every minute, production only (cloudflare.config.ts): the ready push, then the ready email (decisions 146 and 149). */
+/** Every minute, production only (wrangler.jsonc): the ready push, then the ready email (decisions 146 and 149). */
 const READY_EMAIL_CRON = "* * * * *";
 
 /** Lets a test set the run's clock (the night's UTC day). Production passes nothing: `Date.now`. */
@@ -230,7 +230,7 @@ export function createApp(extraRoutes?: (app: Hono<App>) => void): Hono<App> {
 		if (!identity) return c.text("Sign in through Cloudflare Access.", 403);
 		c.set("actor", identity.email);
 
-		if (c.env.DEMO !== "true" && path !== "/feedback") {
+		if (path !== "/feedback") {
 			try {
 				await noteHouseholdMember(c.env.DB, identity.email, identity.issuedAt);
 			} catch {

@@ -198,7 +198,7 @@ export function OrganizeNewCategoryCard({
 			method="post"
 			action={action}
 			hx-post={action}
-			hx-disable="#organize-page button[type=submit]"
+			hx-disabled-elt="#organize-page button[type=submit]"
 			hx-sync="#organize-page:drop"
 			hx-target="#organize-page"
 			hx-select="#organize-page"

@@ -31,8 +31,8 @@ export function SheetCancel({
 /**
  * The one primary: a submit button that posts the form it names by id (`form`), so it can sit in
  * the footer, outside the form. The form must carry `hx-indicator="#<id>"`, so the busy label shows
- * while it posts, and `hx-disable="#<id>"`, so the primary is off then and a double tap posts once.
- * Both name it by id: `findAll` searches only inside the form, and a bare `#id` reaches the button
+ * while it posts, and `hx-disabled-elt="#<id>"`, so the primary is off then and a double tap posts once.
+ * Both name it by id: `find` searches only inside the form, and a bare `#id` reaches the button
  * outside it.
  */
 export function SheetPrimary({

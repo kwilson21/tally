@@ -137,7 +137,10 @@ const dropReplacedRequestLogs = (from) => {
 	const logged = consoleErrors.splice(from);
 	consoleErrors.push(
 		...logged.filter(
-			(error) => !/^htmx: htmx:error: .*abort/i.test(error.text),
+			(error) =>
+				!/^(?:htmx:(?:sendAbort|afterRequest)|htmx: htmx:error: .*abort)/i.test(
+					error.text,
+				),
 		),
 	);
 };
@@ -1208,8 +1211,8 @@ await page.route("**/split/line", holdNextLine);
 
 await page.evaluate(() => {
 	window.__lineEnded = false;
-	document.addEventListener("htmx:finally:request", (event) => {
-		if (event.detail.ctx.request.action.includes("/split/line"))
+	document.addEventListener("htmx:afterRequest", (event) => {
+		if (event.detail.requestConfig?.path?.includes("/split/line"))
 			window.__lineEnded = true;
 	});
 });
@@ -1318,8 +1321,8 @@ const reviewedToggle = page.locator("label", {
 
 await page.evaluate(() => {
 	window.__lockEnded = 0;
-	document.addEventListener("htmx:finally:request", (event) => {
-		if (event.detail.ctx.request.action.includes("/category/lock"))
+	document.addEventListener("htmx:afterRequest", (event) => {
+		if (event.detail.requestConfig?.path?.includes("/category/lock"))
 			window.__lockEnded += 1;
 	});
 });
@@ -1904,10 +1907,13 @@ await page.route(
 
 await page.evaluate(() => {
 	window.__selectAllEnded = false;
-	document.addEventListener("htmx:finally:request", (event) => {
-		if (
-			event.detail.ctx.request.action.includes("focus=set-category-selection")
-		)
+	document.addEventListener("htmx:afterRequest", (event) => {
+		const path =
+			event.detail.pathInfo?.finalRequestPath ??
+			event.detail.requestConfig?.path ??
+			"";
+
+		if (path.includes("focus=set-category-selection"))
 			window.__selectAllEnded = true;
 	});
 });
@@ -2002,12 +2008,15 @@ await page.route("**/transactions?*q=Local*", (route) => {
 await page.evaluate(() => {
 	window.__searchEnded = false;
 	window.__selectAllEnded = false;
-	document.addEventListener("htmx:finally:request", (event) => {
-		const { action } = event.detail.ctx.request;
+	document.addEventListener("htmx:afterRequest", (event) => {
+		const path =
+			event.detail.pathInfo?.finalRequestPath ??
+			event.detail.requestConfig?.path ??
+			"";
 
-		if (action.includes("q=Local")) window.__searchEnded = true;
+		if (path.includes("q=Local")) window.__searchEnded = true;
 
-		if (action.includes("focus=set-category-selection"))
+		if (path.includes("focus=set-category-selection"))
 			window.__selectAllEnded = true;
 	});
 });
@@ -2501,13 +2510,19 @@ step(
 
 // Seven-figure amounts on a 320px phone (decision 110). The writes go to the local D1 after everything
 // above has run, so no earlier step sees them; the demo reset below puts the seed's numbers back.
-// The local database's placeholder ID, as cloudflare.config.ts names it for local development (decision 205).
-const LOCAL_DATABASE = "00000000-0000-4000-8000-000000000000";
-
 const writeLocalD1 = (sql) =>
 	execFileSync(
 		"pnpm",
-		["exec", "cf", "d1", "raw", LOCAL_DATABASE, "--local", "--sql", sql],
+		[
+			"exec",
+			"wrangler",
+			"d1",
+			"execute",
+			"tally-local",
+			"--local",
+			"--command",
+			sql,
+		],
 		{ stdio: "pipe" },
 	);
 
@@ -3039,7 +3054,7 @@ step(
 	"at 390px a −$19,999 Safe to spend leaves the notebook drawing out, and nothing scrolls sideways",
 );
 
-// #534: Organize's Save is disabled while it posts (hx-disable), so a double click files the group once and the
+// #534: Organize's Save is disabled while it posts (hx-disabled-elt), so a double click files the group once and the
 // question keeps its own address. Each Save is held for a moment, so the second click lands while the first is in flight.
 await page.setViewportSize({ width: 390, height: 844 });
 
@@ -3351,10 +3366,27 @@ const expected500Errors = consoleErrors.filter((error) =>
 	error.text.includes("status of 500"),
 );
 
+const expected500Paths = new Set(
+	expected500.map(({ url }) => {
+		const parsed = new URL(url);
+
+		return parsed.pathname + parsed.search;
+	}),
+);
+
+const isExpectedHtmx500 = (error) => {
+	const match = error.text.match(
+		/^Response Status Error Code 500 from ([^,]+)/,
+	);
+
+	return Boolean(match && expected500Paths.has(match[1]));
+};
+
 const otherErrors = consoleErrors.filter(
 	(error) =>
 		!error.text.includes("status of 422") &&
-		!error.text.includes("status of 500"),
+		!error.text.includes("status of 500") &&
+		!isExpectedHtmx500(error),
 );
 
 const expected422Urls = expected422.map(({ url }) => url).sort();

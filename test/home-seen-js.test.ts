@@ -2,9 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { setupHomeSeen } from "../public/js/home-seen.js";
 
 // The presence check-in's script (decision 149): a tab that isn't on screen counts as away. It runs against a fake document,
-// as plaid-link-js.test.ts does: one listener for htmx:before:request, a visibilityState the test sets, and requests the test
-// sends from elements. htmx 4 dispatches a cancelable htmx:before:request on the element that sends a request, and sends
-// nothing when it is prevented (node_modules/htmx.org/dist/htmx.js, #issueRequest).
+// as plaid-link-js.test.ts does: one listener for htmx:beforeRequest, a visibilityState the test sets, and requests the test
+// sends from elements. htmx 2 dispatches a cancelable htmx:beforeRequest on the element that sends a request, and sends
+// nothing when it is prevented (node_modules/htmx.org/dist/htmx.js).
 
 type RequestEvent = {
 	target?: unknown;
@@ -25,7 +25,7 @@ function fakeDocument(visibilityState: string) {
 		addEventListener: vi.fn((name: string, listener: RequestListener) => {
 			listeners.set(name, [...(listeners.get(name) ?? []), listener]);
 		}),
-		/** The before-request event htmx 4 dispatches on a request's source, and whether a listener cancelled it. */
+		/** The before-request event htmx 2 dispatches on a request's source, and whether a listener cancelled it. */
 		beforeRequest(source: RequestSource) {
 			const event: RequestEvent = {
 				target: source,
@@ -35,7 +35,7 @@ function fakeDocument(visibilityState: string) {
 				},
 			};
 
-			for (const listener of listeners.get("htmx:before:request") ?? [])
+			for (const listener of listeners.get("htmx:beforeRequest") ?? [])
 				listener(event);
 
 			return event;
@@ -78,12 +78,12 @@ describe("home-seen.js: a tab that isn't on screen counts as away (decision 149)
 		}
 	});
 
-	it("registers one listener, for htmx:before:request, and nothing else", () => {
+	it("registers one listener, for htmx:beforeRequest, and nothing else", () => {
 		const document = fakeDocument("hidden");
 		setupHomeSeen({ document });
 		expect(document.addEventListener).toHaveBeenCalledTimes(1);
 		expect(document.addEventListener.mock.calls[0]?.[0]).toBe(
-			"htmx:before:request",
+			"htmx:beforeRequest",
 		);
 	});
 

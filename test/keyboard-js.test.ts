@@ -182,38 +182,43 @@ function press(key: string, modifiers: Partial<Record<string, boolean>> = {}) {
 }
 
 /**
- * htmx's htmx:after:request for a request whose ctx.target is the node given, as the browser sends it (cancelable). `from`
+ * htmx's htmx:beforeOnLoad for a request whose detail.target is the node given, as the browser sends it (cancelable). `from`
  * is the address the request was made from, which htmx sends as HX-Current-URL; left out, the header is missing.
  */
 function requestEvent(target: FakeNode | null, from?: string) {
 	const headers = from === undefined ? {} : { "HX-Current-URL": from };
 
 	return {
-		detail: { ctx: { target, request: { headers } } },
+		detail: { target, requestConfig: { headers } },
 		preventDefault: vi.fn(),
 	};
 }
 
 /**
- * htmx's htmx:before:request for a request whose ctx.target is the node given, with the abort htmx gives the request's ctx.
+ * htmx's htmx:beforeRequest for a request whose detail.target is the node given, with the xhr htmx gives it.
  * It fires once the request may run, so the keys request is in flight from here until its finish.
  */
 function beforeRequestEvent(target: FakeNode | null) {
-	return { detail: { ctx: { target, request: { abort: vi.fn() } } } };
+	return { detail: { target, xhr: { abort: vi.fn() } } };
 }
 
-/** htmx's htmx:after:settle for a swap, which fires on the swap's target: the region the swap put in. */
+/** htmx's htmx:afterSettle for a swap, which fires on the swap's target: the region the swap put in. */
 function settleEvent(target: FakeNode) {
 	return { target };
 }
 
-/** htmx's htmx:finally:request for a request that ended, with the target, status and swap its ctx reports. */
+/** htmx's htmx:afterRequest for a request that ended, with the target and whether it swapped successfully. */
 function finishEvent(
 	target: FakeNode | null,
 	status: string,
 	swap = "outerHTML",
 ) {
-	return { detail: { ctx: { target, status, swap } } };
+	return {
+		detail: {
+			target,
+			successful: status === "swapped" && swap !== "none",
+		},
+	};
 }
 
 /** The keyboard for a page and window, with the page's own keydown, htmx settle, finish and request events as the browser sends them. */
@@ -636,7 +641,7 @@ describe("? (the keys sheet)", () => {
 	});
 });
 
-describe("a settle of another request leaves the keys sheet's return alone (htmx:after:settle)", () => {
+describe("a settle of another request leaves the keys sheet's return alone (htmx:afterSettle)", () => {
 	it("keeps the opener and the fragment when another request settles while the keys load", () => {
 		const page = new FakePage();
 		const [, second] = list(page);
@@ -680,7 +685,7 @@ describe("a settle of another request leaves the keys sheet's return alone (htmx
 	});
 });
 
-describe("an Undo while the keys sheet is open keeps ?keys in the address (htmx:after:settle)", () => {
+describe("an Undo while the keys sheet is open keeps ?keys in the address (htmx:afterSettle)", () => {
 	// The sheet's ? pushes the address with ?keys before the sheet settles. An Undo's reply pushes the address its toast
 	// saved (no ?keys, no fragment) and swaps #page, which does not hold #keys, since the sheet is drawn outside #main.
 	it("puts ?keys back, with the fragment the sheet kept, when another region settles after an Undo's push", () => {
@@ -771,7 +776,7 @@ describe("an Undo while the keys sheet is open keeps ?keys in the address (htmx:
 	});
 });
 
-describe("a keys request that ends (htmx:finally:request)", () => {
+describe("a keys request that ends (htmx:afterRequest)", () => {
 	it.each(["before", "after"])(
 		"keeps the return of a successful keys swap when its finish comes %s the settle",
 		(order) => {
@@ -885,7 +890,7 @@ describe("a keys request that ends (htmx:finally:request)", () => {
 	});
 });
 
-describe("a keys response that comes after another sheet opened or the address moved (htmx:after:request)", () => {
+describe("a keys response that comes after another sheet opened or the address moved (htmx:beforeOnLoad)", () => {
 	it("is thrown away when the address moved while it loaded, as a filter pushing first does", () => {
 		const page = new FakePage();
 		const region = el(page, "div", { id: "keys" });
@@ -1209,7 +1214,7 @@ describe("a history restore that takes the keys sheet away (the browser's Back)"
 		const start = beforeRequestEvent(region);
 		requested(start);
 		restoring();
-		expect(start.detail.ctx.request.abort).toHaveBeenCalledTimes(1);
+		expect(start.detail.xhr.abort).toHaveBeenCalledTimes(1);
 		keydown(press("?", { shiftKey: true }));
 		expect(win.htmx.ajax).toHaveBeenCalledTimes(2);
 	});
@@ -1227,7 +1232,7 @@ describe("a history restore that takes the keys sheet away (the browser's Back)"
 		// The keys request has swapped and finished, so the restore has no request left to abort.
 		ended(finishEvent(region, "swapped"));
 		restoring();
-		expect(start.detail.ctx.request.abort).not.toHaveBeenCalled();
+		expect(start.detail.xhr.abort).not.toHaveBeenCalled();
 	});
 });
 
@@ -1271,7 +1276,7 @@ describe("j and k (the rows of a list)", () => {
 
 	it("passes over a row in a drawing htmx ignores (the catalog's Visual specimens), so its links don't navigate", () => {
 		const page = new FakePage();
-		const drawing = el(page, "div", { "hx-ignore": "" });
+		const drawing = el(page, "div", { "hx-disable": "" });
 		const drawn = el(page, "a", { href: "/x", "data-row": "" }, drawing);
 		const [live] = list(page);
 		setup(page).keydown(press("j"));

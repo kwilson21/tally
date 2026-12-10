@@ -72,7 +72,7 @@ export function TimeZoneRow({
 				action={action}
 				class="flex flex-col gap-4 pb-5"
 				hx-post={action}
-				hx-disable="findAll button[type=submit]"
+				hx-disabled-elt="find button[type=submit]"
 				hx-indicator={`#${id}-save`}
 				hx-target={`#${id}-disclosure`}
 				hx-select={`#${id}-disclosure`}
