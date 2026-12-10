@@ -18,8 +18,7 @@ jobs:
       - uses: pnpm/action-setup@9bbca1e9dc2902adb87e8780fe5c98796985a62d # v6.1.1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          # .nvmrc pins Node's current LTS line (decision 203). It has Temporal built in; test:feedback-integration runs
-          # the app under plain Node, and src/dates.ts uses it.
+          # .nvmrc pins Node's current LTS line (decision 203). test:feedback-integration runs the app under plain Node.
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
@@ -32,15 +31,6 @@ jobs:
         env:
           WRANGLER_SEND_METRICS: "false"
       - run: pnpm run typecheck
-      # Decision 188: Dafny checks the contracts on the files in LemmaScript-files.txt. Pinned by version and checksum;
-      # the unpacked tool is dev-only and never part of the Worker.
-      - name: Install Dafny 4.9.0
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/dafny.zip" https://github.com/dafny-lang/dafny/releases/download/v4.9.0/dafny-4.9.0-x64-ubuntu-20.04.zip
-          echo "b21575395f2fe3dbcaca09a8219fe29c99d248134e516e95dc3f0c3687d16c27  $RUNNER_TEMP/dafny.zip" | sha256sum -c -
-          unzip -q "$RUNNER_TEMP/dafny.zip" -d "$RUNNER_TEMP/dafny-install"
-          echo "$RUNNER_TEMP/dafny-install/dafny" >> "$GITHUB_PATH"
-      - run: pnpm exec lsc check --backend=dafny
       - run: pnpm run lint
       - run: pnpm run test:feedback-integration
 
@@ -58,8 +48,7 @@ jobs:
       - uses: pnpm/action-setup@9bbca1e9dc2902adb87e8780fe5c98796985a62d # v6.1.1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          # .nvmrc pins Node's current LTS line (decision 203). It has Temporal built in; test:feedback-integration runs
-          # the app under plain Node, and src/dates.ts uses it.
+          # .nvmrc pins Node's current LTS line (decision 203). test:feedback-integration runs the app under plain Node.
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile

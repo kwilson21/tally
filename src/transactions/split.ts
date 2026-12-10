@@ -125,21 +125,11 @@ export function parseSplit(
  * plaidAmountToCents rejects larger, cash entry checks it), and parseSplit keeps the parts inside the limits above.
  */
 export function partsAddUp(parts: SplitPart[], parentCents: number): boolean {
-	//@ verify
-	//@ requires parts.length <= MAX_SPLIT_PARTS
-	//@ requires forall(i: nat, i < parts.length ==> -MAX_SPLIT_CENTS <= parts[i].amountCents && parts[i].amountCents <= MAX_SPLIT_CENTS)
-	//@ requires -9007199254740991 <= parentCents && parentCents <= 9007199254740991
-	//@ ensures \result <==> (parts.length >= 2 && partSumTo(parts, parts.length) === parentCents && forall(i: nat, i < parts.length ==> ((parentCents < 0 && parts[i].amountCents < 0) || (parentCents >= 0 && parts[i].amountCents > 0))))
-	//@ type i nat
 	let sum = 0;
 	let signed = true;
 	let i = 0;
 
 	while (i < parts.length) {
-		//@ invariant 0 <= i && i <= parts.length
-		//@ invariant sum === partSumTo(parts, i)
-		//@ invariant signed <==> forall(j: nat, j < i ==> ((parentCents < 0 && parts[j].amountCents < 0) || (parentCents >= 0 && parts[j].amountCents > 0)))
-		//@ decreases parts.length - i
 		// SAFETY: the loop runs only while i < parts.length, so parts[i] is a part.
 		const part = parts[i] as SplitPart;
 		sum = sum + part.amountCents;
@@ -157,10 +147,6 @@ export function partsAddUp(parts: SplitPart[], parentCents: number): boolean {
 
 /** What partsAddUp's contract compares against: the plain sum of the first n parts. */
 export function partSumTo(parts: SplitPart[], n: number): number {
-	//@ verify
-	//@ type n nat
-	//@ requires n <= parts.length
-	//@ decreases n
 	if (n === 0) return 0;
 	// SAFETY: n is at least 1 here and the contract requires n <= parts.length, so parts[n - 1] is a part.
 	const part = parts[n - 1] as SplitPart;

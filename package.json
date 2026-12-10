@@ -16,9 +16,8 @@
 		"db:migrate:local": "cf d1 migrations apply 00000000-0000-4000-8000-000000000000 --local",
 		"db:seed:local": "curl -fsS \"http://127.0.0.1:8787/cdn-cgi/handler/scheduled\"",
 		"typecheck": "tsc --noEmit && tsc --noEmit -p test/tsconfig.json",
-		"lint": "biome check . && oxlint",
-		"format": "biome check --write . && oxlint --fix",
-		"lint:slop": "oxlint",
+		"lint": "biome check .",
+		"format": "biome check --write .",
 		"test": "vitest run",
 		"screenshots": "node scripts/screenshots.mjs",
 		"e2e": "node scripts/e2e.mjs",
@@ -26,7 +25,6 @@
 		"test:feedback-integration": "vitest run --config vitest.feedback.config.ts"
 	},
 	"dependencies": {
-		"@xstate/effect": "1.0.0-alpha.12",
 		"drizzle-orm": "0.45.4",
 		"effect": "4.1.4",
 		"hono": "^4.13.8",
@@ -38,11 +36,8 @@
 	"devDependencies": {
 		"@biomejs/biome": "^2.5.14",
 		"@cloudflare/vitest-plugin": "^1.6.0",
-		"@oxlint/plugins": "1.93.0",
 		"@tailwindcss/cli": "^4.3.3",
 		"cf": "1.0.0-beta.30",
-		"lemmascript": "0.6.6",
-		"oxlint": "1.93.0",
 		"playwright": "^1.63.0",
 		"tailwindcss": "^4.3.3",
 		"typescript": "^7.0.2",

@@ -64,7 +64,6 @@ export const PAGES = [
 	{ name: "design-system", path: "/design-system" },
 	{ name: "design-system-bottom-sheet", path: "/design-system/bottom-sheet" },
 	{ name: "design-system-ledger-sheet", path: "/design-system/ledger-sheet" },
-	{ name: "design-system-proposals", path: "/design-system/proposals" },
 ];
 
 export const VIEWPORTS = [

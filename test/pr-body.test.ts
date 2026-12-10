@@ -182,19 +182,13 @@ describe("shownFiles", () => {
 		expect(
 			shownFiles([
 				{
-					before: ["design-system-proposals-phone.png"],
-					after: [
-						"design-system-proposals-phone-01.png",
-						"design-system-proposals-phone-02.png",
-					],
+					before: ["design-system-phone.png"],
+					after: ["design-system-phone-01.png", "design-system-phone-02.png"],
 				},
 			]),
 		).toEqual({
-			after: [
-				"design-system-proposals-phone-01.png",
-				"design-system-proposals-phone-02.png",
-			],
-			before: ["design-system-proposals-phone.png"],
+			after: ["design-system-phone-01.png", "design-system-phone-02.png"],
+			before: ["design-system-phone.png"],
 		});
 	});
 
@@ -217,11 +211,8 @@ describe("shownFiles", () => {
 			{ before: ["settings-phone.png"], after: ["settings-phone.png"] },
 			{ before: [], after: ["feedback-desktop.png"] },
 			{
-				before: ["design-system-proposals-phone.png"],
-				after: [
-					"design-system-proposals-phone-01.png",
-					"design-system-proposals-phone-02.png",
-				],
+				before: ["design-system-phone.png"],
+				after: ["design-system-phone-01.png", "design-system-phone-02.png"],
 			},
 		];
 
@@ -491,14 +482,14 @@ describe("screenshotSection for a page taken in slices (#580)", () => {
 			...base,
 			changes: [
 				{
-					before: ["design-system-proposals-phone-02.png"],
-					after: ["design-system-proposals-phone-02.png"],
+					before: ["design-system-phone-02.png"],
+					after: ["design-system-phone-02.png"],
 				},
 			],
 		});
 
 		expect(section).toContain(
-			'| `/design-system/proposals` (phone, part 2) | <img src="https://raw.example/pr-9/abc1234/before/design-system-proposals-phone-02.png" width="180"',
+			'| `/design-system` (phone, part 2) | <img src="https://raw.example/pr-9/abc1234/before/design-system-phone-02.png" width="180"',
 		);
 	});
 });
@@ -515,16 +506,13 @@ describe("screenshotSection when a page's capture changed shape (#580)", () => {
 	it("puts a page whole on main and in two parts here in one row, with both parts after", () => {
 		const section = changedRows([
 			{
-				before: ["design-system-proposals-phone.png"],
-				after: [
-					"design-system-proposals-phone-01.png",
-					"design-system-proposals-phone-02.png",
-				],
+				before: ["design-system-phone.png"],
+				after: ["design-system-phone-01.png", "design-system-phone-02.png"],
 			},
 		]);
 
 		expect(section).toContain(
-			`| \`/design-system/proposals\` (phone)<br>Taken differently: whole on \`main\`, in 2 parts in this PR. | ${img("before/design-system-proposals-phone.png", "design-system-proposals-phone.png, before")} | ${img("design-system-proposals-phone-01.png", "design-system-proposals-phone-01.png, after")}<br>${img("design-system-proposals-phone-02.png", "design-system-proposals-phone-02.png, after")} |`,
+			`| \`/design-system\` (phone)<br>Taken differently: whole on \`main\`, in 2 parts in this PR. | ${img("before/design-system-phone.png", "design-system-phone.png, before")} | ${img("design-system-phone-01.png", "design-system-phone-01.png, after")}<br>${img("design-system-phone-02.png", "design-system-phone-02.png, after")} |`,
 		);
 		expect(section).not.toContain("New page");
 		expect(section).not.toContain("part 1");
@@ -533,16 +521,13 @@ describe("screenshotSection when a page's capture changed shape (#580)", () => {
 	it("puts a page in two parts on main and whole here in one row, with both parts before", () => {
 		const section = changedRows([
 			{
-				before: [
-					"design-system-proposals-phone-01.png",
-					"design-system-proposals-phone-02.png",
-				],
-				after: ["design-system-proposals-phone.png"],
+				before: ["design-system-phone-01.png", "design-system-phone-02.png"],
+				after: ["design-system-phone.png"],
 			},
 		]);
 
 		expect(section).toContain(
-			`| \`/design-system/proposals\` (phone)<br>Taken differently: in 2 parts on \`main\`, whole in this PR. | ${img("before/design-system-proposals-phone-01.png", "design-system-proposals-phone-01.png, before")}<br>${img("before/design-system-proposals-phone-02.png", "design-system-proposals-phone-02.png, before")} | ${img("design-system-proposals-phone.png", "design-system-proposals-phone.png, after")} |`,
+			`| \`/design-system\` (phone)<br>Taken differently: in 2 parts on \`main\`, whole in this PR. | ${img("before/design-system-phone-01.png", "design-system-phone-01.png, before")}<br>${img("before/design-system-phone-02.png", "design-system-phone-02.png, before")} | ${img("design-system-phone.png", "design-system-phone.png, after")} |`,
 		);
 	});
 
@@ -550,16 +535,13 @@ describe("screenshotSection when a page's capture changed shape (#580)", () => {
 		const section = changedRows([
 			{
 				before: [],
-				after: [
-					"design-system-proposals-phone-01.png",
-					"design-system-proposals-phone-02.png",
-				],
+				after: ["design-system-phone-01.png", "design-system-phone-02.png"],
 			},
 		]);
 
 		expect(section.split("New page")).toHaveLength(2);
 		expect(section).toContain(
-			`| \`/design-system/proposals\` (phone) | New page | ${img("design-system-proposals-phone-01.png", "design-system-proposals-phone-01.png, after")}<br>${img("design-system-proposals-phone-02.png", "design-system-proposals-phone-02.png, after")} |`,
+			`| \`/design-system\` (phone) | New page | ${img("design-system-phone-01.png", "design-system-phone-01.png, after")}<br>${img("design-system-phone-02.png", "design-system-phone-02.png, after")} |`,
 		);
 	});
 });
