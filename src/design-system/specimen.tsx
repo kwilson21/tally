@@ -36,7 +36,7 @@ type SpecimenProps = {
 
 /**
  * One catalog entry: its name, tier and sentence, then its states. A Visual one is inert to htmx
- * (`hx-ignore`, htmx 4's name for it), so nothing inside it can make a request.
+ * (`hx-disable`), so nothing inside it can make a request.
  */
 export function Specimen({
 	id,
@@ -52,7 +52,7 @@ export function Specimen({
 			aria-labelledby={`${id}-title`}
 			data-ds-tier={tier}
 			data-ds-components={components.join(" ")}
-			hx-ignore={tier === "visual" ? "" : undefined}
+			hx-disable={tier === "visual" ? "" : undefined}
 			class="border-t border-rule py-8"
 		>
 			<div class="flex flex-wrap items-center gap-x-3 gap-y-1">

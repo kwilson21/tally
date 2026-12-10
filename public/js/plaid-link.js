@@ -101,26 +101,17 @@ export function setupPlaidLink({ document, fetch, htmx, DOMParser }) {
 				token,
 				onSuccess: async () => {
 					try {
-						let requestContext;
+						let xhr;
 						let announcement;
 
+						const captureAnnounce = (announceEvent) => {
+							announcement = announceEvent.detail?.value;
+							announceEvent.stopImmediatePropagation?.();
+							announceEvent.stopPropagation?.();
+						};
+
 						const finished = (requestEvent) => {
-							requestContext = requestEvent.detail?.ctx;
-							const trigger = requestContext?.hx?.trigger;
-
-							if (typeof trigger !== "string") return;
-
-							try {
-								const events = JSON.parse(trigger);
-
-								if (Object.hasOwn(events, "announce")) {
-									announcement = events.announce;
-									delete events.announce;
-									requestContext.hx.trigger = JSON.stringify(events);
-								}
-							} catch {
-								// Leave malformed headers to htmx.
-							}
+							xhr = requestEvent.detail?.xhr;
 						};
 
 						const liveButton = document.querySelector(
@@ -141,8 +132,8 @@ export function setupPlaidLink({ document, fetch, htmx, DOMParser }) {
 								? repairError
 								: (liveRegion ?? source);
 
-						source.addEventListener("htmx:after:request", finished);
-						source.addEventListener("htmx:finally:request", finished);
+						source.addEventListener("announce", captureAnnounce);
+						source.addEventListener("htmx:afterRequest", finished);
 
 						try {
 							await htmx.ajax("POST", `/plaid/items/${itemId}/repaired`, {
@@ -155,15 +146,12 @@ export function setupPlaidLink({ document, fetch, htmx, DOMParser }) {
 
 							return;
 						} finally {
-							source.removeEventListener("htmx:after:request", finished);
-							source.removeEventListener("htmx:finally:request", finished);
+							source.removeEventListener("announce", captureAnnounce);
+							source.removeEventListener("htmx:afterRequest", finished);
 						}
 
-						if (
-							!requestContext?.response ||
-							requestContext.response.status >= 400
-						) {
-							repairAlert(repairError, requestContext?.text, itemId);
+						if (!xhr || xhr.status >= 400) {
+							repairAlert(repairError, xhr?.responseText, itemId);
 
 							return;
 						}
@@ -322,36 +310,27 @@ export function setupPlaidLink({ document, fetch, htmx, DOMParser }) {
 					let announcement;
 
 					try {
-						let exchangeContext;
+						let xhr;
+
+						const captureAnnounce = (announceEvent) => {
+							announcement = announceEvent.detail?.value;
+							announceEvent.stopImmediatePropagation?.();
+							announceEvent.stopPropagation?.();
+						};
 
 						const finished = (event) => {
-							exchangeContext = event.detail?.ctx;
-							const trigger = exchangeContext?.hx?.trigger;
-
-							if (typeof trigger !== "string") return;
-
-							try {
-								const events = JSON.parse(trigger);
-
-								if (Object.hasOwn(events, "announce")) {
-									announcement = events.announce;
-									delete events.announce;
-									exchangeContext.hx.trigger = JSON.stringify(events);
-								}
-							} catch {
-								// Leave malformed headers to htmx's normal handling.
-							}
+							xhr = event.detail?.xhr;
 						};
 
 						// The exchange's source is the clicked button while it is on the page, else the live Link a bank, else
-						// the body. A first-week redraw can replace the button while Plaid's window is open, and htmx 4 sends
+						// the body. A first-week redraw can replace the button while Plaid's window is open, and htmx sends
 						// nothing for a source that is no longer in the document, so the exchange never depends on the one clicked.
 						const source = button.isConnected
 							? button
 							: (document.querySelector("[data-link-bank]") ?? document.body);
 
-						source.addEventListener("htmx:after:request", finished);
-						source.addEventListener("htmx:finally:request", finished);
+						source.addEventListener("announce", captureAnnounce);
+						source.addEventListener("htmx:afterRequest", finished);
 
 						try {
 							await htmx.ajax("POST", "/plaid/exchange", {
@@ -364,15 +343,12 @@ export function setupPlaidLink({ document, fetch, htmx, DOMParser }) {
 								values: { public_token: publicToken },
 							});
 						} finally {
-							source.removeEventListener("htmx:after:request", finished);
-							source.removeEventListener("htmx:finally:request", finished);
+							source.removeEventListener("announce", captureAnnounce);
+							source.removeEventListener("htmx:afterRequest", finished);
 						}
 
-						if (
-							!exchangeContext?.response ||
-							exchangeContext.response.status >= 400
-						) {
-							showFailure(exchangeContext?.text);
+						if (!xhr || xhr.status >= 400) {
+							showFailure(xhr?.responseText);
 
 							return;
 						}
@@ -459,8 +435,8 @@ export function setupPlaidLink({ document, fetch, htmx, DOMParser }) {
 
 	// Setup's reading-screen refreshes, the Your banks poll and the presence check-in, carry data-waits-for-link. While Plaid Link
 	// is open they are skipped, so a sort that finishes mid-link can't redraw the first-week top and take the bank being linked
-	// away (decision 146). htmx 4.0.0 (node_modules/htmx.org/dist/htmx.js, #issueRequest) dispatches a cancelable
-	// htmx:before:request on a request's source element, and sends nothing when it is prevented. A skipped tick is not queued:
+	// away (decision 146). htmx 2 (node_modules/htmx.org/dist/htmx.js) dispatches a cancelable
+	// htmx:beforeRequest on a request's source element, and sends nothing when it is prevented. A skipped tick is not queued:
 	// the next tick after onSuccess or onExit runs as usual. The exchange is never skipped.
 	//
 	// An open Plaid Link counts as the person being there, including a bank's own sign-in in another tab, which hides Tally's
@@ -496,7 +472,7 @@ export function setupPlaidLink({ document, fetch, htmx, DOMParser }) {
 
 			return repairClick(event);
 		});
-		document.addEventListener("htmx:before:request", skipWhileLinking);
+		document.addEventListener("htmx:beforeRequest", skipWhileLinking);
 	}
 }
 

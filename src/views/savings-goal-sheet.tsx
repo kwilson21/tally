@@ -36,7 +36,7 @@ export function SavingsGoalSheet({
 				action="/savings-goal"
 				class="mt-4 flex flex-col gap-4 border-t border-rule pt-4"
 				hx-post="/savings-goal"
-				hx-disable="findAll button[type=submit]"
+				hx-disabled-elt="find button[type=submit]"
 				hx-indicator="#savings-goal-save"
 				hx-target="#page"
 				hx-select="#page"

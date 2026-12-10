@@ -4,7 +4,7 @@
 // presses the Undo of the toast on screen. Shift is part of ? and of / and nothing else. No key acts while focus is in
 // a field, with Ctrl, Alt or Cmd held, or while a sheet is open (sheet.js owns the keys then). The sheet keeps the
 // page's #fragment, and a keys response is dropped when another sheet opened or the address moved while it loaded.
-// A second ? while the keys sheet loads sends nothing until that keys request ends (htmx's finally-request) or #keys
+// A second ? while the keys sheet loads sends nothing until that keys request ends (htmx's afterRequest) or #keys
 // itself settles, so a key repeat sends one request. A history restore (Back) aborts a keys request still loading and
 // takes ? again at once, and a keys response is dropped when #keys was redrawn while it loaded.
 // A swap of #keys moves the sheet's return, and so does a history restore (Back) that redraws the page without the
@@ -42,12 +42,12 @@ export function keysHref({ pathname, search }) {
 const pathAndQuery = ({ pathname, search }) => pathname + search;
 
 /**
- * Shown, and live: not drawn inside an inert ancestor (the page behind an open sheet) or an hx-ignore one (a catalog
+ * Shown, and live: not drawn inside an inert ancestor (the page behind an open sheet) or an hx-disable one (a catalog
  * drawing, which htmx leaves alone, so a key must not follow its links either).
  */
 function usable(node) {
 	return (
-		node.getClientRects().length > 0 && !node.closest("[inert], [hx-ignore]")
+		node.getClientRects().length > 0 && !node.closest("[inert], [hx-disable]")
 	);
 }
 
@@ -77,12 +77,12 @@ export function rowsOf(doc) {
 /**
  * The keys for one page. `doc` is the document and `win` the window (its location, and htmx for the keys sheet). The
  * sheet's close returns focus to whatever opened it, once htmx has swapped the sheet away: `settled` is htmx's
- * after-settle, and it acts on a swap of #keys or of a region that holds it, after the sheet has been seen open. A
+ * afterSettle, and it acts on a swap of #keys or of a region that holds it, after the sheet has been seen open. A
  * history restore (Back) that redraws the page without the sheet counts as the close, and when the opener is gone,
- * focus goes to the page's heading. `ended` is htmx's finally-request, and clears the return when a keys request ends
- * without a swap. `responded` is htmx's after-request, and drops a keys response when another sheet opened, the address
- * moved, or #keys was redrawn while it loaded. `requested` is htmx's before-request, and keeps the keys request's ctx.
- * `restoring` is htmx's before-history-restore: it aborts a keys request still loading, and never cancels the restore.
+ * focus goes to the page's heading. `ended` is htmx's afterRequest, and clears the return when a keys request ends
+ * without a swap. `responded` is htmx's beforeOnLoad, and drops a keys response when another sheet opened, the address
+ * moved, or #keys was redrawn while it loaded. `requested` is htmx's beforeRequest, and keeps the keys request's xhr.
+ * `restoring` is htmx's historyRestore: it aborts a keys request still loading, and never cancels the restore.
  */
 export function keyboard(doc, win) {
 	let returnTo = null;
@@ -91,7 +91,7 @@ export function keyboard(doc, win) {
 	let keptHash = "";
 	// A second ? sends nothing until that keys request ends (its finish) or #keys itself settles. A Back aborts it.
 	let loading = false;
-	// The keys request's ctx while it is in flight, so a history restore can abort its request.
+	// The keys request's xhr while it is in flight, so a history restore can abort its request.
 	let pending = null;
 
 	// A page loaded with the keys sheet already open (a reload) keeps its fragment on close, as a sheet opened with ? does.
@@ -278,15 +278,15 @@ export function keyboard(doc, win) {
 		},
 		/** A keys request that ends with no swap forgets the return, and refocuses its opener if focus is on nothing. */
 		ended(event) {
-			const ctx = event.detail?.ctx;
+			const { target, successful } = event.detail ?? {};
 
-			if (ctx?.target?.id !== "keys") return;
+			if (target?.id !== "keys") return;
 			// Every keys request ends here, cancelled, dropped or failed, so a ? after this one sends a new request.
 			loading = false;
 			pending = null;
 
 			// A swap's settle ends the return, so a finish that comes first leaves it for that settle.
-			if (ctx.status === "swapped" && ctx.swap !== "none") return;
+			if (successful) return;
 			const sheet = openSheet(doc);
 
 			// A failed close leaves the sheet up, so its return stays for the retried Escape or Cancel.
@@ -307,17 +307,17 @@ export function keyboard(doc, win) {
 		 * sheet over that one, so that drop forgets the return at once. It is also thrown away when the address moved since
 		 * the request was made (HX-Current-URL, which htmx sends with every request), so a filter's push is not followed
 		 * by this older address; that drop keeps the return, and ended() gives focus back to it (Undo, say) when the request
-		 * finishes. htmx returns before the swap when htmx:after:request is cancelled, so no address is pushed either. The
+		 * finishes. htmx returns before the swap when htmx:beforeOnLoad is cancelled, so no address is pushed either. The
 		 * keys sheet's own close is kept, since its sheet is inside #keys. It is also thrown away when #keys was redrawn
 		 * while it loaded (a body-targeted POST or a Back): its swap would land nowhere, yet would still push the address.
 		 */
 		responded(event) {
-			const target = event.detail?.ctx?.target;
+			const target = event.detail?.target;
 
 			if (target?.id !== "keys") return;
 			const sheet = openSheet(doc);
 			const otherSheet = !!sheet && !target.contains(sheet);
-			const from = event.detail?.ctx?.request?.headers?.["HX-Current-URL"];
+			const from = event.detail?.requestConfig?.headers?.["HX-Current-URL"];
 
 			const moved =
 				!!from && pathAndQuery(new URL(from)) !== pathAndQuery(win.location);
@@ -329,11 +329,11 @@ export function keyboard(doc, win) {
 
 			if (otherSheet) forget();
 		},
-		/** A keys request's ctx as htmx's before-request gives it, so a history restore can abort the request while it loads. */
+		/** A keys request's xhr as htmx's beforeRequest gives it, so a history restore can abort the request while it loads. */
 		requested(event) {
-			const ctx = event.detail?.ctx;
+			const { target, xhr } = event.detail ?? {};
 
-			if (ctx?.target?.id === "keys") pending = ctx;
+			if (target?.id === "keys") pending = xhr;
 		},
 		/**
 		 * A history restore (Back) aborts a keys request still loading, so a ? works again at once. The aborted request's
@@ -342,7 +342,7 @@ export function keyboard(doc, win) {
 		 */
 		restoring() {
 			if (!loading) return;
-			pending?.request?.abort?.();
+			pending?.abort?.();
 			loading = false;
 			pending = null;
 		},
@@ -353,19 +353,13 @@ export function keyboard(doc, win) {
 if (typeof document !== "undefined") {
 	const keys = keyboard(document, window);
 	document.addEventListener("keydown", (event) => keys.keydown(event));
-	document.addEventListener("htmx:after:settle", (event) =>
-		keys.settled(event),
-	);
-	document.addEventListener("htmx:finally:request", (event) =>
-		keys.ended(event),
-	);
-	document.addEventListener("htmx:after:request", (event) =>
+	document.addEventListener("htmx:afterSettle", (event) => keys.settled(event));
+	document.addEventListener("htmx:afterRequest", (event) => keys.ended(event));
+	document.addEventListener("htmx:beforeOnLoad", (event) =>
 		keys.responded(event),
 	);
-	document.addEventListener("htmx:before:request", (event) =>
+	document.addEventListener("htmx:beforeRequest", (event) =>
 		keys.requested(event),
 	);
-	document.addEventListener("htmx:before:history:restore", () =>
-		keys.restoring(),
-	);
+	document.addEventListener("htmx:historyRestore", () => keys.restoring());
 }

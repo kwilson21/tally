@@ -188,7 +188,7 @@ describe("Switches save when flipped", () => {
 		const form = block.match(/<form[^>]*>/)?.[0] ?? "";
 		expect(switchTag).toContain('hx-post="/settings/bank-sign-in-emails"');
 		// A flip and a Remove share the wrapper's queue, so each answer lands in the order its request was sent. Both carry
-		// the attribute: htmx 4 doesn't inherit hx-sync. "queue all" keeps every one; replace or queue last would drop a Remove.
+		// the attribute so htmx doesn't rely on inheritance, and morph:innerHTML keeps queued controls in the DOM.
 		expect(switchTag).toContain('hx-trigger="change"');
 		expect(switchTag).toContain('hx-sync="#household-emails:queue all"');
 		expect(form).toContain('hx-post="/settings/bank-sign-in-emails"');
@@ -200,7 +200,7 @@ describe("Switches save when flipped", () => {
 		for (const tag of [switchTag, form]) {
 			expect(tag).toContain('hx-target="#household-emails"');
 			expect(tag).toContain('hx-select="#household-emails-body"');
-			expect(tag).toContain('hx-swap="innerHTML"');
+			expect(tag).toContain('hx-swap="morph:innerHTML"');
 		}
 	});
 

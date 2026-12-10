@@ -28,13 +28,11 @@ export function HomeSeenCheckIn({
 }) {
 	const checkIn = {
 		"hx-post": "/home/seen",
-		// visibilitychange from:document checks in when the tab comes back. htmx 4 resolves `from:document` to the document itself
-		// (node_modules/htmx.org/dist/htmx.js #findAllExt), so the event reaches it. Going hidden fires it too, and home-seen.js
+		// visibilitychange from:document checks in when the tab comes back. htmx 2 resolves `from:document` to the document itself
+		// (node_modules/htmx.org/dist/htmx.js #querySelectorAllExt), so the event reaches it. Going hidden fires it too, and home-seen.js
 		// cancels that one.
 		"hx-trigger": `load, every ${HOME_SEEN_EVERY_MS / 1000}s, visibilitychange from:document`,
 		"hx-swap": "none",
-		"hx-status:4xx": "swap:none",
-		"hx-status:5xx": "swap:none",
 		"data-quiet": true,
 		// A Plaid Link window pauses the check-in too, so its answer can't redraw Home mid-link; a quiet ping with no step stands
 		// in for each skipped tick, so the person still counts as there (plaid-link.js, decisions 146 and 149).

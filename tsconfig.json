@@ -11,7 +11,7 @@
 		"noEmit": true,
 		"jsx": "react-jsx",
 		"jsxImportSource": "hono/jsx",
-		"types": ["./.cloudflare/types/index.d.ts"]
+		"types": ["./worker-configuration.d.ts"]
 	},
 	"include": ["src/**/*.ts", "src/**/*.tsx"]
 }

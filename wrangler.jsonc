@@ -1,0 +1,156 @@
+{
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	// Tally's Worker, once for each place it runs (decision 205):
+	//   top-level    local development and the tests: a local database and no Workers AI
+	//   env.demo     the public demo (decision 26), tally-demo.thesuperhuman.us
+	//   env.production  the family's app (#23), tally.thesuperhuman.us, behind Cloudflare Access
+	// Secrets and Plaid settings are never here: they are set with `wrangler secret put <NAME> --name <worker>`.
+	// APP_VERSION is passed at deploy time via `--var "APP_VERSION:<vYYYY.MM.DD or demo> <short sha>"`.
+	"name": "tally",
+	"main": "src/index.tsx",
+	// Set once at project start; bump deliberately, never automatically.
+	"compatibility_date": "2026-09-22",
+	// Runs before `wrangler dev` and `wrangler deploy`, so generated CSS and vendor scripts always ship.
+	// Watch only src/: the build writes into public/, which would otherwise retrigger itself.
+	"build": {
+		"command": "pnpm run build",
+		"watch_dir": "src"
+	},
+	"assets": {
+		"directory": "./public",
+		"binding": "ASSETS"
+	},
+	"vars": {
+		"DEMO": "true"
+	},
+	// A local-only database: the ID is a placeholder that `wrangler d1 migrations apply --local` accepts
+	// (package.json's db:migrate:local names it). Each deployed env names its own database below.
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "tally-local",
+			"database_id": "00000000-0000-4000-8000-000000000000"
+		}
+	],
+	// Sorting runs as a Workflow (decision 139). Names are unique per account, so each env has its own.
+	// No Workers AI here: an AI binding always runs on Cloudflare's side, so it would make every
+	// `pnpm test` and `pnpm run dev` open a remote connection and may incur usage charges.
+	"workflows": [
+		{
+			"name": "tally-sort",
+			"binding": "SORT",
+			"class_name": "SortWorkflow",
+			"script_name": "tally",
+			"default_retention": {
+				"success_retention": "3 days",
+				"error_retention": "3 days"
+			}
+		}
+	],
+	"env": {
+		"demo": {
+			"name": "tally-demo",
+			"main": "src/index.tsx",
+			// Served only at its custom domain. Cloudflare creates the DNS record and certificate on deploy.
+			"workers_dev": false,
+			"preview_urls": false,
+			"routes": [
+				{
+					"pattern": "tally-demo.thesuperhuman.us",
+					"custom_domain": true
+				}
+			],
+			// The nightly reset (spec §9), demo only, which also sorts and names in the one run.
+			// 09:00 UTC is 4–5 am Eastern and 1–2 am Pacific, depending on daylight saving.
+			"triggers": {
+				"crons": ["0 9 * * *"]
+			},
+			"vars": {
+				// "true" shows the demo banner and lets the nightly job reset the data.
+				"DEMO": "true"
+			},
+			"d1_databases": [
+				{
+					"binding": "DB",
+					"database_name": "tally-demo",
+					"database_id": "ce0d954f-0f85-46bf-9a25-0890c589e383"
+				}
+			],
+			"workflows": [
+				{
+					"name": "tally-demo-sort",
+					"binding": "SORT",
+					"class_name": "SortWorkflow",
+					"script_name": "tally-demo",
+					"default_retention": {
+						"success_retention": "3 days",
+						"error_retention": "3 days"
+					}
+				}
+			],
+			// Workers AI suggests merchant names in the demo too (spec §4.1), after each nightly reset.
+			"ai": {
+				"binding": "AI"
+			},
+			"assets": {
+				"directory": "./public",
+				"binding": "ASSETS"
+			}
+		},
+		"production": {
+			"name": "tally-production",
+			"main": "src/entry-prod.ts",
+			// Cloudflare Access guards every path but /webhooks/plaid.
+			"workers_dev": false,
+			"preview_urls": false,
+			"routes": [
+				{
+					"pattern": "tally.thesuperhuman.us",
+					"custom_domain": true
+				}
+			],
+			// Two runs a morning (decision 139): 09:00 the daily catch-up sync (spec §4), at the demo's hour, which then
+			// starts the night's Workflow and retries feedback; 10:00 the reconnect reminders, then the ready email as a
+			// backstop. Each minute the ready email alone (decision 146). src/app.ts routes by these exact strings.
+			"triggers": {
+				"crons": ["0 9 * * *", "0 10 * * *", "* * * * *"]
+			},
+			"vars": {
+				// Not the demo: no banner, and the nightly reset can never run (decision 25).
+				"DEMO": "false"
+			},
+			"d1_databases": [
+				{
+					"binding": "DB",
+					"database_name": "tally-production",
+					"database_id": "97a4d15e-58a4-4067-b74e-6101195c6493"
+				}
+			],
+			"send_email": [
+				{
+					"name": "EMAIL"
+				}
+			],
+			"workflows": [
+				{
+					"name": "tally-production-sort",
+					"binding": "SORT",
+					"class_name": "SortWorkflow",
+					"script_name": "tally-production",
+					"default_retention": {
+						"success_retention": "3 days",
+						"error_retention": "3 days"
+					}
+				}
+			],
+			// Workers AI suggests merchant names (spec §7, #33), only through src/ai/suggest-name.ts.
+			"ai": {
+				"binding": "AI"
+			},
+			"assets": {
+				"directory": "./public",
+				"binding": "ASSETS"
+			}
+		}
+	}
+}

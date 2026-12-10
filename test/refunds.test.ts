@@ -3770,7 +3770,7 @@ describe("the category lock redraws when Count as income or Reviewed changes", (
 		expect(toggles).toHaveLength(2);
 
 		for (const toggle of toggles)
-			expect(toggle).toContain('hx-swap="innerMorph"');
+			expect(toggle).toContain('hx-swap="morph:innerHTML"');
 	});
 
 	it("is not found for a transaction that does not exist", async () => {

@@ -359,7 +359,7 @@ export function setupPush({
 
 		if (live && registration) tap(live);
 	});
-	document.addEventListener("htmx:after:process", setUpAll);
+	document.addEventListener("htmx:afterProcessNode", setUpAll);
 	setUpAll();
 }
 

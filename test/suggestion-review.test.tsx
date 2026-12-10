@@ -15,9 +15,9 @@ import {
 // second key press can't queue a second answer. Each Never suggest Remove on Settings disables only its
 // own line's button while its request runs.
 
-const ANSWER_GUARD = 'hx-disable="#suggestions-page button[type=submit]"';
+const ANSWER_GUARD = 'hx-disabled-elt="#suggestions-page button[type=submit]"';
 const ANSWER_SYNC = 'hx-sync="#suggestions-page:drop"';
-const REMOVE_GUARD = 'hx-disable="findAll button[type=submit]"';
+const REMOVE_GUARD = 'hx-disabled-elt="find button[type=submit]"';
 const PATH = "/settings/suggestions";
 const TODAY = "2026-10-11";
 
@@ -179,7 +179,7 @@ describe("the answer forms disable their submit buttons while a request runs (#4
 	it("leaves Skip a plain link, with no guard", () => {
 		const skip = card(category).match(/<a\b[^>]*>\s*Skip\s*<\/a>/)?.[0];
 		expect(skip).toBeDefined();
-		expect(skip).not.toContain("hx-disable");
+		expect(skip).not.toContain("hx-disabled-elt");
 		expect(skip).not.toContain("hx-post");
 	});
 });

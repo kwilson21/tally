@@ -178,7 +178,7 @@ describe("GET /settings: the Household group", () => {
 		expect(form).toContain('hx-target="#time-zone-disclosure"');
 		expect(form).toContain('hx-select="#time-zone-disclosure"');
 		expect(form).toContain('hx-swap="outerHTML"');
-		expect(form).toContain("hx-disable");
+		expect(form).toContain("hx-disabled-elt");
 		expect(group(html).match(/<form/g)).toHaveLength(1);
 		const save = group(html).match(/<button[^>]*>/)?.[0] ?? "";
 		expect(save).toContain('type="submit"');

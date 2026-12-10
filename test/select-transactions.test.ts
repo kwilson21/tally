@@ -1534,9 +1534,7 @@ describe("select several transactions", () => {
 		const ids = rowIds(await pageHtml("month=all&select=1"));
 		const all = await countFragment(ids, ids);
 		// Every page row is ticked but more rows match, so the whole-set link is drawn and the wrapper morphs it (#455).
-		expect(all).toMatch(
-			/<span id="select-all-page"[^>]*hx-swap-oob="outerMorph"/,
-		);
+		expect(all).toMatch(/<span id="select-all-page"[^>]*hx-swap-oob="morph"/);
 		expect(selectAllLabel(all)).toBeUndefined();
 		const oneOff = await countFragment(ids.slice(1), ids);
 		expect(oneOff).toContain(`${ids.length - 1} selected`);
@@ -1664,14 +1662,14 @@ describe("select several transactions", () => {
 	it("keeps one id on the Select all link whichever link a count draws, and morphs the wrapper so the link survives (#455)", async () => {
 		const page = await pageHtml("month=all&select=1");
 		const ids = rowIds(page);
-		// The list's own reply keeps its settle:0 swap (#438); its link has the same id as a count's.
-		expect(page).toContain("#select-all-page:outerHTML settle:0");
+		// The list's own reply swaps select-all-page outerHTML; its link has the same id as a count's.
+		expect(page).toContain("#select-all-page:outerHTML");
 		expect(attribute(selectAllTag(page), "id")).toBe("select-all-link");
 		// The page link: some rows on the page are still unticked.
 		const pageLink = await countFragment(ids.slice(0, 1), ids);
 		expect(attribute(selectAllTag(pageLink), "id")).toBe("select-all-link");
 		expect(pageLink.match(/id="select-all-link"/g)).toHaveLength(1);
-		expect(wrapperSwap(pageLink)).toBe("outerMorph");
+		expect(wrapperSwap(pageLink)).toBe("morph");
 		// The whole-set link: every row on the page is ticked and more rows match.
 		const whole = await countFragment(ids, ids);
 
@@ -1680,7 +1678,7 @@ describe("select several transactions", () => {
 
 		expect(attribute(wholeLink, "id")).toBe("select-all-link");
 		expect(whole.match(/id="select-all-link"/g)).toHaveLength(1);
-		expect(wrapperSwap(whole)).toBe("outerMorph");
+		expect(wrapperSwap(whole)).toBe("morph");
 	});
 
 	it("draws no link once every matched row is ticked: the wrapper swaps whole, and the count takes the link's id without autofocus (#455)", async () => {
@@ -1700,7 +1698,7 @@ describe("select several transactions", () => {
 
 		// Every matched row is ticked, so neither link (page's or whole set's) is drawn.
 		expect(reply).not.toMatch(/<a [^>]*>Select all /);
-		expect(wrapperSwap(reply)).toBe("outerHTML settle:0");
+		expect(wrapperSwap(reply)).toBe("outerHTML");
 		// htmx restores focus to the element with the removed link's id, and only when the link had focus. So the count
 		// carries the id as a focus stop, and nothing takes focus on its own (no autofocus).
 		const count = reply.match(/<span [^>]*id="select-all-link"[^>]*>/)?.[0];
@@ -1742,27 +1740,33 @@ describe("select several transactions", () => {
 
 	const LOAD_PAUSE = {
 		"hx-indicator": "#selection-form",
-		"hx-disable": "#set-category-selection, #exclude-selection",
+		"hx-disabled-elt": "#set-category-selection, #exclude-selection",
 	};
 
 	it("pauses the filters, the page links and Select all while a Select-mode list loads", async () => {
 		const html = await pageHtml("month=all&page=2&select=1");
 		const filters = openingTag(html, /<form[^>]*id="filters"[^>]*>/);
 		expect(attribute(filters, "hx-indicator")).toBe(LOAD_PAUSE["hx-indicator"]);
-		expect(attribute(filters, "hx-disable")).toBe(LOAD_PAUSE["hx-disable"]);
+		expect(attribute(filters, "hx-disabled-elt")).toBe(
+			LOAD_PAUSE["hx-disabled-elt"],
+		);
 		const links = pageLinks(html);
 		expect(links.length).toBeGreaterThan(0);
 
 		for (const link of links) {
 			expect(attribute(link, "hx-indicator")).toBe(LOAD_PAUSE["hx-indicator"]);
-			expect(attribute(link, "hx-disable")).toBe(LOAD_PAUSE["hx-disable"]);
+			expect(attribute(link, "hx-disabled-elt")).toBe(
+				LOAD_PAUSE["hx-disabled-elt"],
+			);
 		}
 
 		const selectAll = selectAllTag(html);
 		expect(attribute(selectAll, "hx-indicator")).toBe(
 			LOAD_PAUSE["hx-indicator"],
 		);
-		expect(attribute(selectAll, "hx-disable")).toBe(LOAD_PAUSE["hx-disable"]);
+		expect(attribute(selectAll, "hx-disabled-elt")).toBe(
+			LOAD_PAUSE["hx-disabled-elt"],
+		);
 	});
 
 	it("marks the selection form as the list's indicator, counted on the bar's count only", async () => {
@@ -1776,13 +1780,13 @@ describe("select several transactions", () => {
 		const html = await pageHtml("month=all&page=2");
 		const filters = openingTag(html, /<form[^>]*id="filters"[^>]*>/);
 		expect(filters).not.toContain("hx-indicator");
-		expect(filters).not.toContain("hx-disable");
+		expect(filters).not.toContain("hx-disabled-elt");
 		const links = pageLinks(html);
 		expect(links.length).toBeGreaterThan(0);
 
 		for (const link of links) {
 			expect(link).not.toContain("hx-indicator");
-			expect(link).not.toContain("hx-disable");
+			expect(link).not.toContain("hx-disabled-elt");
 		}
 
 		expect(html).not.toContain('class="selection-list');
@@ -1796,7 +1800,9 @@ describe("select several transactions", () => {
 		expect(attribute(selectAll, "hx-indicator")).toBe(
 			LOAD_PAUSE["hx-indicator"],
 		);
-		expect(attribute(selectAll, "hx-disable")).toBe(LOAD_PAUSE["hx-disable"]);
+		expect(attribute(selectAll, "hx-disabled-elt")).toBe(
+			LOAD_PAUSE["hx-disabled-elt"],
+		);
 	});
 
 	it("asks the reply for focus on the first tick after Older or Newer, in Select mode only", async () => {

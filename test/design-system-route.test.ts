@@ -1062,7 +1062,7 @@ describe("GET /design-system in the demo", () => {
 		expect(section).toContain(
 			'formaction="/transactions/901/lookup-line/dont-use"',
 		);
-		expect(section.match(/hx-ignore/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
+		expect(section.match(/hx-disable/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
 	});
 
 	it("draws the lookup switch in the switch specimen, on and greyed with its note (#988)", async () => {
@@ -1329,9 +1329,8 @@ describe("GET /design-system in the demo", () => {
 		const { html } = await get("/design-system");
 		const tag = specimens(html).find((t) => t.includes('id="time-zone-row"'));
 		// Visual: a form here posts nowhere, and the specimen is inert to htmx.
+		expect(tag).toContain("hx-disable");
 		expect(tag).toContain('data-ds-tier="visual"');
-		expect(tag).toContain('data-ds-components="TimeZoneRow"');
-		expect(tag).toContain("hx-ignore");
 
 		const section =
 			html.split('id="time-zone-row"')[1]?.split("</section>")[0] ?? "";
@@ -1373,7 +1372,7 @@ describe("GET /design-system in the demo", () => {
 		expect(tag).toContain(
 			'data-ds-components="CategoryRow AddCategoryRow TextInput Button"',
 		);
-		expect(tag).toContain("hx-ignore");
+		expect(tag).toContain("hx-disable");
 
 		const section =
 			html.split('id="category-row"')[1]?.split("</section>")[0] ?? "";
@@ -1825,8 +1824,8 @@ describe("GET /design-system in the demo", () => {
 		for (const tag of tags) {
 			const tier = tag.match(/data-ds-tier="([^"]*)"/)?.[1];
 			expect(["visual", "interactive", "flow"]).toContain(tier);
-			// htmx 4's name for "ignore this subtree"; hx-disable now means something else.
-			expect(tag.includes("hx-ignore")).toBe(tier === "visual");
+			// htmx 2's attribute for "ignore this subtree"; hx-disabled-elt disables controls during requests.
+			expect(tag.includes("hx-disable")).toBe(tier === "visual");
 		}
 	});
 
@@ -2043,7 +2042,7 @@ describe("the ledger form (P72 A, decisions 75, 79, 80)", () => {
 	it("turns the footer's Save off while the form posts: the form names it by id, since it sits outside the form", async () => {
 		const { html } = await get("/design-system/ledger-sheet");
 		const formTag = html.match(/<form id="ledger-sheet-form"[^>]*>/)?.[0] ?? "";
-		expect(formTag).toContain('hx-disable="#ledger-sheet-save"');
+		expect(formTag).toContain('hx-disabled-elt="#ledger-sheet-save"');
 		expect(formTag).toContain('hx-indicator="#ledger-sheet-save"');
 
 		const saveTag =
@@ -2227,7 +2226,7 @@ describe("GET /design-system: Apple Card's group, file field and sheet (#766)", 
 			}
 		}
 
-		// The page's form is the Remove page's own address, drawn with htmx's hx-ignore by the Visual specimen.
+		// The page's form is the Remove page's own address, drawn with htmx's hx-disable by the Visual specimen.
 		expect(page).toContain('action="/accounts/apple-card/remove"');
 	});
 

@@ -86,8 +86,6 @@ export function RecheckSentence({
 						"hx-get": `/resort/progress?run=${run.id}&m=${milestone}${page ? `&p=${page}` : ""}`,
 						"hx-trigger": "every 2s",
 						"hx-swap": "outerHTML",
-						"hx-status:4xx": "swap:none",
-						"hx-status:5xx": "swap:none",
 						"data-quiet": true,
 					}
 				: {})}

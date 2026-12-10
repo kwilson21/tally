@@ -9,11 +9,11 @@
 		"ignoreUnknown": false,
 		"includes": [
 			"**",
-			"!.cloudflare",
 			"!.wrangler",
 			"!node_modules",
 			"!pnpm-lock.yaml",
-			"!.claude"
+			"!.claude",
+			"!worker-configuration.d.ts"
 		]
 	},
 	"formatter": {

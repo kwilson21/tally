@@ -169,6 +169,6 @@
 	});
 
 	sync();
-	document.addEventListener("htmx:after:swap", sync);
-	document.addEventListener("htmx:after:settle", sync);
+	document.addEventListener("htmx:afterSwap", sync);
+	document.addEventListener("htmx:afterSettle", sync);
 })();

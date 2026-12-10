@@ -10,11 +10,11 @@ type RequestSource = {
 	hasAttribute?: (name: string) => boolean;
 };
 
-/** The context htmx hands a request's listeners: the response and its trigger header, when there was a response. */
-type RequestCtx = {
-	response?: { status: number };
-	text?: string;
-	hx?: { trigger?: string };
+/** The xhr + optional HX-Trigger payload a test simulates for htmx 2. */
+type RequestReply = {
+	status?: number;
+	responseText?: string;
+	trigger?: Record<string, unknown>;
 };
 
 /** A script element the SDK loader adds to the document. */
@@ -33,30 +33,71 @@ type ScriptElement = Script & {
 
 type RequestEvent = {
 	target?: RequestSource;
-	detail?: { ctx?: RequestCtx };
+	detail?: { xhr?: { status: number; responseText: string }; value?: unknown };
 	defaultPrevented: boolean;
+	stopped?: boolean;
 	preventDefault: () => void;
+	stopPropagation: () => void;
+	stopImmediatePropagation: () => void;
 };
 
 type RequestListener = (event: RequestEvent) => void;
 
-/** A cancelable htmx event, as htmx 4 dispatches one on the element it concerns (htmx.js #trigger). */
-function requestEvent(target?: RequestSource, ctx?: RequestCtx): RequestEvent {
+/** A cancelable htmx event, as htmx 2 dispatches one on the element it concerns (htmx.js #triggerEvent). */
+function requestEvent(
+	target?: RequestSource,
+	detail?: RequestEvent["detail"],
+): RequestEvent {
 	const event: RequestEvent = {
 		target,
-		detail: { ctx },
+		detail,
 		defaultPrevented: false,
+		stopped: false,
 		preventDefault() {
 			event.defaultPrevented = true;
+		},
+		stopPropagation() {
+			event.stopped = true;
+		},
+		stopImmediatePropagation() {
+			event.stopped = true;
 		},
 	};
 
 	return event;
 }
 
-/** The listeners on one element, which htmx's request events reach. */
-function elementListeners() {
+/** The listeners on one element, which htmx's request and HX-Trigger events reach. */
+function elementListeners(onBubble?: (type: string, detail: unknown) => void) {
 	const listeners = new Map<string, Set<RequestListener>>();
+
+	const dispatchRequest = (name: string, detail?: RequestEvent["detail"]) => {
+		const event = requestEvent(undefined, detail);
+
+		for (const listener of listeners.get(name) ?? []) listener(event);
+
+		if (!event.stopped && onBubble) onBubble(name, detail);
+
+		return event;
+	};
+
+	const dispatchReply = ({
+		status = 204,
+		responseText = "",
+		trigger,
+	}: RequestReply = {}) => {
+		if (trigger) {
+			for (const [type, value] of Object.entries(trigger)) {
+				const detail =
+					typeof value === "object" && value !== null ? value : { value };
+				dispatchRequest(type, detail as RequestEvent["detail"]);
+			}
+		}
+
+		dispatchRequest("htmx:afterRequest", {
+			xhr: { status, responseText },
+		});
+	};
 
 	return {
 		listeners,
@@ -68,10 +109,8 @@ function elementListeners() {
 		removeEventListener: vi.fn((name: string, listener: RequestListener) => {
 			listeners.get(name)?.delete(listener);
 		}),
-		dispatchRequest: (name: string, ctx: RequestCtx) => {
-			for (const listener of listeners.get(name) ?? [])
-				listener(requestEvent(undefined, ctx));
-		},
+		dispatchRequest,
+		dispatchReply,
 	};
 }
 
@@ -147,9 +186,11 @@ function harness({
 		  }
 		| undefined;
 
-	type RequestListener = (event: { detail?: { ctx?: RequestCtx } }) => void;
-
 	const listeners = new Map<string, Set<RequestListener>>();
+
+	const bubbleToBody = (type: string, detail: unknown) => {
+		body.dispatchEvent(new CustomEvent(type, { detail }));
+	};
 
 	const button = {
 		dataset,
@@ -169,10 +210,32 @@ function harness({
 		removeEventListener: vi.fn((name: string, listener: RequestListener) => {
 			listeners.get(name)?.delete(listener);
 		}),
-		dispatchRequest: (name: string, ctx: RequestCtx) => {
-			for (const listener of listeners.get(name) ?? []) {
-				listener({ detail: { ctx } });
+		dispatchRequest: (name: string, detail?: RequestEvent["detail"]) => {
+			const event = requestEvent(undefined, detail);
+
+			for (const listener of listeners.get(name) ?? []) listener(event);
+
+			if (!event.stopped && !name.startsWith("htmx:"))
+				bubbleToBody(name, detail);
+
+			return event;
+		},
+		dispatchReply: ({
+			status = 204,
+			responseText = "",
+			trigger,
+		}: RequestReply = {}) => {
+			if (trigger) {
+				for (const [type, value] of Object.entries(trigger)) {
+					const detail =
+						typeof value === "object" && value !== null ? value : { value };
+					button.dispatchRequest(type, detail as RequestEvent["detail"]);
+				}
 			}
+
+			button.dispatchRequest("htmx:afterRequest", {
+				xhr: { status, responseText },
+			});
 		},
 	};
 
@@ -213,6 +276,7 @@ function harness({
 		addEventListener: button.addEventListener,
 		removeEventListener: button.removeEventListener,
 		dispatchRequest: button.dispatchRequest,
+		dispatchReply: button.dispatchReply,
 	};
 
 	const currentSummary = {
@@ -244,10 +308,12 @@ function harness({
 	const status = { focus: vi.fn() };
 
 	// The document body, which an exchange with no Link a bank on screen uses as its source (plaid-link.js).
+	const bodyDispatch = vi.fn();
+	const bodyListeners = elementListeners();
 	const body = {
 		isConnected: true,
-		dispatchEvent: vi.fn(),
-		...elementListeners(),
+		dispatchEvent: bodyDispatch,
+		...bodyListeners,
 	};
 
 	// The document's own listeners: the click delegate, and the before-request guard for Home's waiting refreshes.
@@ -412,12 +478,12 @@ function harness({
 	return {
 		ajax,
 		body,
-		/** The before-request event htmx 4 dispatches on a request's source, and whether a listener cancelled it. */
+		/** The before-request event htmx 2 dispatches on a request's source, and whether a listener cancelled it. */
 		beforeRequest: (source: RequestSource) => {
 			const event = requestEvent(source);
 
 			for (const listener of documentEvents.listeners.get(
-				"htmx:before:request",
+				"htmx:beforeRequest",
 			) ?? [])
 				listener(event);
 
@@ -527,23 +593,19 @@ describe("plaid-link.js", () => {
 					_url: string,
 					options: {
 						source: {
-							dispatchRequest: (name: string, ctx: RequestCtx) => void;
+							dispatchReply: (reply: RequestReply) => void;
 						};
 					},
 				) => {
-					const ctx = {
-						response: { status },
-						text: status >= 400 ? '<p role="alert">Repair failed.</p>' : "",
-						hx: {
-							trigger: JSON.stringify({
-								toast: { message: "Fixed First Bank.", type: "success" },
-								announce: "Fixed First Bank.",
-							}),
+					options.source.dispatchReply({
+						status,
+						responseText:
+							status >= 400 ? '<p role="alert">Repair failed.</p>' : "",
+						trigger: {
+							toast: { message: "Fixed First Bank.", type: "success" },
+							announce: "Fixed First Bank.",
 						},
-					};
-
-					options.source.dispatchRequest("htmx:after:request", ctx);
-					options.source.dispatchRequest("htmx:finally:request", ctx);
+					});
 				},
 			);
 		}
@@ -610,18 +672,21 @@ describe("plaid-link.js", () => {
 			expect(h.repairButton.disabled).toBe(false);
 		});
 
-		it("shows one alert and enables the button when finally has no response", async () => {
+		it("shows one alert and enables the button when afterRequest has no response", async () => {
 			const ajax = vi.fn(
 				async (
 					_method: string,
 					_url: string,
 					options: {
 						source: {
-							dispatchRequest: (name: string, ctx: RequestCtx) => void;
+							dispatchRequest: (
+								name: string,
+								detail?: RequestEvent["detail"],
+							) => void;
 						};
 					},
 				) => {
-					options.source.dispatchRequest("htmx:finally:request", {});
+					options.source.dispatchRequest("htmx:afterRequest", {});
 				},
 			);
 
@@ -718,25 +783,14 @@ describe("plaid-link.js", () => {
 	it("refreshes the whole account summary, then announces the linked bank once", async () => {
 		const ajax = vi.fn(async (method: string) => {
 			if (method === "POST") {
-				const ctx = {
-					response: { status: 204 },
-					text: "",
-					hx: {
-						trigger: JSON.stringify({
-							toast: { message: "Linked First Bank.", type: "success" },
-							announce: "Linked First Bank.",
-						}),
+				h.button.dispatchReply({
+					status: 204,
+					responseText: "",
+					trigger: {
+						toast: { message: "Linked First Bank.", type: "success" },
+						announce: "Linked First Bank.",
 					},
-				};
-
-				h.button.dispatchRequest("htmx:after:request", ctx);
-				const earlyTriggers = JSON.parse(ctx.hx.trigger);
-
-				for (const [type, detail] of Object.entries(earlyTriggers)) {
-					h.document.body.dispatchEvent(new CustomEvent(type, { detail }));
-				}
-
-				h.button.dispatchRequest("htmx:finally:request", ctx);
+				});
 			}
 		});
 
@@ -774,9 +828,7 @@ describe("plaid-link.js", () => {
 	it("on Home, refreshes the page its button names (/, not Accounts' list), then focuses the status line, not the gone button", async () => {
 		const ajax = vi.fn(async (method: string) => {
 			if (method === "POST") {
-				const ctx = { response: { status: 204 }, text: "" };
-				h.button.dispatchRequest("htmx:after:request", ctx);
-				h.button.dispatchRequest("htmx:finally:request", ctx);
+				h.button.dispatchReply({ status: 204, responseText: "" });
 			}
 		});
 
@@ -801,9 +853,7 @@ describe("plaid-link.js", () => {
 	it("on Home while the import is read, the redrawn page still has Link a bank, and focus still goes to the status line, not the button", async () => {
 		const ajax = vi.fn(async (method: string) => {
 			if (method === "POST") {
-				const ctx = { response: { status: 204 }, text: "" };
-				h.button.dispatchRequest("htmx:after:request", ctx);
-				h.button.dispatchRequest("htmx:finally:request", ctx);
+				h.button.dispatchReply({ status: 204, responseText: "" });
 			}
 		});
 
@@ -823,14 +873,12 @@ describe("plaid-link.js", () => {
 	it("on Home, a failed page refresh after linking says the page didn't refresh, not the list", async () => {
 		const ajax = vi.fn(async (method: string) => {
 			if (method === "POST") {
-				h.button.dispatchRequest("htmx:finally:request", {
-					response: { status: 204 },
-					text: "",
-					hx: {
-						trigger: JSON.stringify({
-							announce:
-								"First Bank is linked. Tally's reading your last 90 days.",
-						}),
+				h.button.dispatchReply({
+					status: 204,
+					responseText: "",
+					trigger: {
+						announce:
+							"First Bank is linked. Tally's reading your last 90 days.",
 					},
 				});
 			}
@@ -867,19 +915,14 @@ describe("plaid-link.js", () => {
 	it("on setup, a refresh that redirected (setup has moved on) goes to the page it reached, with no swap, alert or announce", async () => {
 		const ajax = vi.fn(async (method: string) => {
 			if (method === "POST") {
-				const ctx = {
-					response: { status: 204 },
-					text: "",
-					hx: {
-						trigger: JSON.stringify({
-							announce:
-								"First Bank is linked. Tally's reading your last 90 days.",
-						}),
+				h.button.dispatchReply({
+					status: 204,
+					responseText: "",
+					trigger: {
+						announce:
+							"First Bank is linked. Tally's reading your last 90 days.",
 					},
-				};
-
-				h.button.dispatchRequest("htmx:after:request", ctx);
-				h.button.dispatchRequest("htmx:finally:request", ctx);
+				});
 			}
 		});
 
@@ -912,9 +955,7 @@ describe("plaid-link.js", () => {
 	it("on setup, a refresh that did not redirect swaps its screen in as before", async () => {
 		const ajax = vi.fn(async (method: string) => {
 			if (method === "POST") {
-				const ctx = { response: { status: 204 }, text: "" };
-				h.button.dispatchRequest("htmx:after:request", ctx);
-				h.button.dispatchRequest("htmx:finally:request", ctx);
+				h.button.dispatchReply({ status: 204, responseText: "" });
 			}
 		});
 
@@ -965,9 +1006,9 @@ describe("plaid-link.js", () => {
 
 	it("shows one alert when the exchange returns 502", async () => {
 		const ajax = vi.fn(async () =>
-			h.button.dispatchRequest("htmx:finally:request", {
-				response: { status: 502 },
-				text: '<p role="alert">Exchange failed.</p>',
+			h.button.dispatchReply({
+				status: 502,
+				responseText: '<p role="alert">Exchange failed.</p>',
 			}),
 		);
 
@@ -1011,24 +1052,19 @@ describe("plaid-link.js", () => {
 
 			if (exchangeAttempt === 1) throw new TypeError("network");
 
-			const ctx = {
-				response: { status: 204 },
-				text: "",
-				hx: {
-					trigger: JSON.stringify({ announce: "Linked Retry Bank." }),
-				},
-			};
-
-			h.button.dispatchRequest("htmx:after:request", ctx);
-			h.button.dispatchRequest("htmx:finally:request", ctx);
+			h.button.dispatchReply({
+				status: 204,
+				responseText: "",
+				trigger: { announce: "Linked Retry Bank." },
+			});
 		});
 
 		const h = harness({ ajax });
 
 		await h.click();
 		await h.linkOptions?.onSuccess("first-public-secret");
-		expect(h.listeners.get("htmx:after:request")?.size ?? 0).toBe(0);
-		expect(h.listeners.get("htmx:finally:request")?.size ?? 0).toBe(0);
+		expect(h.listeners.get("announce")?.size ?? 0).toBe(0);
+		expect(h.listeners.get("htmx:afterRequest")?.size ?? 0).toBe(0);
 
 		await h.click();
 		await h.linkOptions?.onSuccess("retry-public-secret");
@@ -1041,21 +1077,17 @@ describe("plaid-link.js", () => {
 		expect(announcements[0]?.[0].detail).toEqual({
 			value: "Linked Retry Bank.",
 		});
-		expect(h.listeners.get("htmx:after:request")?.size ?? 0).toBe(0);
-		expect(h.listeners.get("htmx:finally:request")?.size ?? 0).toBe(0);
+		expect(h.listeners.get("announce")?.size ?? 0).toBe(0);
+		expect(h.listeners.get("htmx:afterRequest")?.size ?? 0).toBe(0);
 	});
 
 	it("reports a linked bank without confirming a failed summary refresh", async () => {
 		const ajax = vi.fn(async () => {
-			const ctx = {
-				response: { status: 204 },
-				text: "",
-				hx: {
-					trigger: JSON.stringify({ announce: "Linked First Bank." }),
-				},
-			};
-
-			h.button.dispatchRequest("htmx:finally:request", ctx);
+			h.button.dispatchReply({
+				status: 204,
+				responseText: "",
+				trigger: { announce: "Linked First Bank." },
+			});
 		});
 
 		const h = harness({
@@ -1090,14 +1122,12 @@ describe("plaid-link.js", () => {
 	it("on Accounts, a failed list refresh while the household is setting up still says the list", async () => {
 		const ajax = vi.fn(async (method: string) => {
 			if (method === "POST") {
-				h.button.dispatchRequest("htmx:finally:request", {
-					response: { status: 204 },
-					text: "",
-					hx: {
-						trigger: JSON.stringify({
-							announce:
-								"First Bank is linked. Tally's reading your last 90 days.",
-						}),
+				h.button.dispatchReply({
+					status: 204,
+					responseText: "",
+					trigger: {
+						announce:
+							"First Bank is linked. Tally's reading your last 90 days.",
 					},
 				});
 			}
@@ -1122,9 +1152,9 @@ describe("plaid-link.js", () => {
 
 	it("leaves the summary unchanged and reports a refresh network error", async () => {
 		const ajax = vi.fn(async () => {
-			h.button.dispatchRequest("htmx:finally:request", {
-				response: { status: 204 },
-				hx: { trigger: JSON.stringify({ announce: "Linked First Bank." }) },
+			h.button.dispatchReply({
+				status: 204,
+				trigger: { announce: "Linked First Bank." },
 			});
 		});
 
@@ -1151,23 +1181,18 @@ describe("plaid-link.js", () => {
 					_url: string,
 					options: {
 						source: {
-							dispatchRequest: (name: string, ctx: RequestCtx) => void;
+							dispatchReply: (reply: RequestReply) => void;
 						};
 					},
 				) => {
-					const ctx = {
-						response: { status: 204 },
-						text: "",
-						hx: {
-							trigger: JSON.stringify({
-								toast: { message: "Linked First Bank.", type: "success" },
-								announce: "Linked First Bank.",
-							}),
+					options.source.dispatchReply({
+						status: 204,
+						responseText: "",
+						trigger: {
+							toast: { message: "Linked First Bank.", type: "success" },
+							announce: "Linked First Bank.",
 						},
-					};
-
-					options.source.dispatchRequest("htmx:after:request", ctx);
-					options.source.dispatchRequest("htmx:finally:request", ctx);
+					});
 				},
 			);
 		}
@@ -1290,12 +1315,10 @@ describe("plaid-link.js", () => {
 				.filter((event) => event.type === "announce")
 				.map((event) => event.detail.value);
 
-		const linked = () => ({
-			response: { status: 204 },
-			text: "",
-			hx: {
-				trigger: JSON.stringify({ announce: "Linked First Bank." }),
-			},
+		const linked = (): RequestReply => ({
+			status: 204,
+			responseText: "",
+			trigger: { announce: "Linked First Bank." },
 		});
 
 		/** The presence check-in's element (home-seen.tsx), which says the person is still there. */
@@ -1394,7 +1417,7 @@ describe("plaid-link.js", () => {
 					options: { source: RequestSource },
 				) => {
 					cancelled.push(h.beforeRequest(options.source).defaultPrevented);
-					h.button.dispatchRequest("htmx:finally:request", linked());
+					h.button.dispatchReply(linked());
 				},
 			);
 
@@ -1429,11 +1452,10 @@ describe("plaid-link.js", () => {
 					_method: string,
 					_url: string,
 					options: {
-						source: { dispatchRequest: (n: string, c: RequestCtx) => void };
+						source: { dispatchReply: (r: RequestReply) => void };
 					},
 				) => {
-					options.source.dispatchRequest("htmx:after:request", linked());
-					options.source.dispatchRequest("htmx:finally:request", linked());
+					options.source.dispatchReply(linked());
 				},
 			);
 
@@ -1460,11 +1482,10 @@ describe("plaid-link.js", () => {
 					_method: string,
 					_url: string,
 					options: {
-						source: { dispatchRequest: (n: string, c: RequestCtx) => void };
+						source: { dispatchReply: (r: RequestReply) => void };
 					},
 				) => {
-					options.source.dispatchRequest("htmx:after:request", linked());
-					options.source.dispatchRequest("htmx:finally:request", linked());
+					options.source.dispatchReply(linked());
 				},
 			);
 
@@ -1482,9 +1503,9 @@ describe("plaid-link.js", () => {
 
 		it("says a failed exchange in a toast when no error region is on screen, so the words still reach the person", async () => {
 			const ajax = vi.fn(async () => {
-				h.button.dispatchRequest("htmx:finally:request", {
-					response: { status: 502 },
-					text: '<p role="alert">Exchange failed.</p>',
+				h.button.dispatchReply({
+					status: 502,
+					responseText: '<p role="alert">Exchange failed.</p>',
 				});
 			});
 
@@ -1505,9 +1526,9 @@ describe("plaid-link.js", () => {
 
 		it("writes a failed exchange into the error region, not a toast, when one is on screen", async () => {
 			const ajax = vi.fn(async () => {
-				h.button.dispatchRequest("htmx:finally:request", {
-					response: { status: 502 },
-					text: '<p role="alert">Exchange failed.</p>',
+				h.button.dispatchReply({
+					status: 502,
+					responseText: '<p role="alert">Exchange failed.</p>',
 				});
 			});
 

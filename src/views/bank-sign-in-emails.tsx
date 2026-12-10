@@ -48,7 +48,7 @@ export function BankSignInEmails({
 					hx-post={action}
 					hx-target="#household-emails"
 					hx-select="#household-emails-body"
-					hx-swap="innerHTML"
+					hx-swap="morph:innerHTML"
 					hx-sync="#household-emails:queue all"
 					data-switches-revert
 				>
@@ -64,7 +64,7 @@ export function BankSignInEmails({
 						hx-sync="#household-emails:queue all"
 						hx-target="#household-emails"
 						hx-select="#household-emails-body"
-						hx-swap="innerHTML"
+						hx-swap="morph:innerHTML"
 					/>
 					{recipients.length > 0 && (
 						<div class="flex items-center gap-2 pb-1">

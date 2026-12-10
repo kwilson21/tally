@@ -414,7 +414,7 @@ describe("GET /transactions", () => {
 
 	it("lets the newest filter or page request win (htmx replace sync)", async () => {
 		const html = (await get("/transactions")).html;
-		expect(html).toMatch(/<form id="filters"[^>]*hx-sync="replace"/);
+		expect(html).toMatch(/<form id="filters"[^>]*hx-sync="this:replace"/);
 		expect(html).toMatch(/<a[^>]*rel="next"[^>]*hx-sync="#filters:replace"/);
 	});
 

@@ -49,7 +49,7 @@ export function CashForm({
 			hx-target="#page"
 			hx-select="#page"
 			hx-swap="outerHTML"
-			hx-disable="findAll button[type=submit]"
+			hx-disabled-elt="find button[type=submit]"
 		>
 			<input type="hidden" name="back" value={back} />
 			{selection && <input type="hidden" name="select" value="1" />}

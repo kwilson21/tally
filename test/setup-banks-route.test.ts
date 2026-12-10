@@ -111,8 +111,7 @@ describe("GET /setup/banks: the list while a bank is read", () => {
 			`hx-get="/setup/banks?in=${first}&amp;step=reading"`,
 		);
 		expect(html).toContain('hx-trigger="every 5s"');
-		expect(html).toContain('hx-status:4xx="swap:none"');
-		expect(html).toContain('hx-status:5xx="swap:none"');
+		expect(html).not.toContain("hx-status:");
 		expect(html).toContain("data-quiet");
 	});
 

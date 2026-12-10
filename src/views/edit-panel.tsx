@@ -289,8 +289,8 @@ export function CategoryChoice({
 				"hx-target": "#edit-category",
 				"hx-select": "#edit-category",
 				// The answer also redraws the heading and the Name row (#1191): a withdrawn name leaves them. Morph keeps a Name row
-				// the person opened open (morphIgnore's `open`), and the heading gets its suggested style off as it changes.
-				"hx-select-oob": "#edit-title:outerMorph,#detail-name:outerMorph",
+				// the person opened open (toast.js's Idiomorph beforeAttributeUpdated for `open`), and the heading gets its suggested style off as it changes.
+				"hx-select-oob": "#edit-title:morph,#detail-name:morph",
 				"hx-swap": "outerHTML",
 			}}
 		/>
@@ -495,8 +495,8 @@ export function EditSheet({
 				"hx-trigger": "change",
 				"hx-target": "#edit-category",
 				"hx-select": "#edit-category > *",
-				// Morphs, so a folded row keeps the open state the person set (#661; layout.tsx's morphIgnore).
-				"hx-swap": "innerMorph",
+				// Morphs, so a folded row keeps the open state the person set (#661; toast.js's Idiomorph config).
+				"hx-swap": "morph:innerHTML",
 				"hx-sync": "#edit-category:queue last",
 				"hx-include": "closest form",
 			}
@@ -635,9 +635,10 @@ export function EditSheet({
 			<form
 				method="post"
 				action={`/transactions/${tx.id}`}
+				id="edit-panel-form"
 				class={`mt-4 flex flex-col gap-3 border-t border-rule pt-4 ${EDIT_FORM_GROUP}`}
 				hx-post={`/transactions/${tx.id}`}
-				hx-disable="findAll button[type=submit]"
+				hx-disabled-elt="#edit-panel-form button[type=submit]"
 				hx-indicator="#edit-save"
 				// The Needs category count sits in the filter form, outside #page, so update it too.
 				hx-select-oob="#needs-count:innerHTML"

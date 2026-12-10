@@ -200,8 +200,7 @@ describe("YourBanks on the reading screen (decision 146)", () => {
 		const reading = await list([chase, amex]);
 		expect(reading).toContain('hx-trigger="every 5s"');
 		expect(reading).toContain('hx-get="/setup/banks?in=3&amp;step=reading"');
-		expect(reading).toContain('hx-status:4xx="swap:none"');
-		expect(reading).toContain('hx-status:5xx="swap:none"');
+		expect(reading).not.toContain("hx-status:");
 		expect(reading).toContain("data-quiet");
 		const done = await list([chase]);
 		expect(done).not.toContain('hx-trigger="every 5s"');

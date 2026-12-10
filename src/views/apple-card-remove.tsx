@@ -47,7 +47,7 @@ export function AppleCardRemove({
 				action={APPLE_CARD_REMOVE_PATH}
 				class="mt-8"
 				hx-post={APPLE_CARD_REMOVE_PATH}
-				hx-disable="findAll button[type=submit]"
+				hx-disabled-elt="find button[type=submit]"
 				hx-target="#main"
 				hx-select="#main"
 				hx-swap="outerHTML"

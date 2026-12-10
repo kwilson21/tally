@@ -95,7 +95,7 @@ export const serverErrorPage: ErrorHandler<App> = (err, c) => {
 	console.error(
 		`error: ${err instanceof Error ? err.name : "unknown"} ${c.req.method} ${routePath(c, -1)}`,
 	);
-	// Layout's noSwap already keeps a 500 out of the page; saying so here too means it never swaps.
+	// toast.js's htmx:beforeSwap already keeps a 500 out of the page; saying so here too means it never swaps.
 	// No toast from here: toast.js shows "Couldn't save" or "Couldn't load" for a 500 itself.
 	// A keys request gets the page, not an empty 500: htmx doesn't swap a 500, and the page behind already shows this one.
 	const keys = isKeysRequest(c);

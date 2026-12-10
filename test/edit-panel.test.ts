@@ -820,7 +820,7 @@ describe("the edit panel draws the store lookup's line (#988)", () => {
 		const html = (await get(`/transactions/${id}`)).html;
 
 		expect(html).toContain(
-			'hx-select-oob="#edit-title:outerMorph,#detail-name:outerMorph"',
+			'hx-select-oob="#edit-title:morph,#detail-name:morph"',
 		);
 		expect(html.split('id="edit-title"').length - 1).toBe(1);
 		expect(html.split('id="detail-name"').length - 1).toBe(1);

@@ -304,7 +304,7 @@ describe("a save that opens the likely transactions marks its own row", () => {
 			expect(tag).toMatch(new RegExp(`hx-get="[^"]*focus=${bakery}[^"]*"`));
 			expect(tag).toMatch(new RegExp(`hx-get="[^"]*saved=${bakery}[^"]*"`));
 			expect(tag).toMatch(/hx-get="[^"]*saved-at=\d+[^"]*"/);
-			expect(tag).toContain('hx-swap="outerMorph"');
+			expect(tag).toContain('hx-swap="morph:outerHTML"');
 			expect(tag).toContain('hx-push-url="/transactions"');
 			// A close without htmx is a full page load, which drops the toast anyway, so its href stays plain.
 			expect(tag).not.toMatch(/href="[^"]*saved=/);

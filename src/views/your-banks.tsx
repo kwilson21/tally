@@ -72,8 +72,6 @@ export function YourBanks({
 						"hx-get": `/setup/banks?in=${inIds.join(",")}${step ? `&step=${step}` : ""}`,
 						"hx-trigger": "every 5s",
 						"hx-swap": "outerHTML",
-						"hx-status:4xx": "swap:none",
-						"hx-status:5xx": "swap:none",
 						"data-quiet": true,
 						// A Plaid Link window pauses the poll (plaid-link.js, decision 146).
 						"data-waits-for-link": true,
