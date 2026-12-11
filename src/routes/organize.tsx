@@ -1,11 +1,9 @@
-import * as Effect from "effect/Effect";
 import { type Context, Hono } from "hono";
 import { actor } from "../actor";
 import { askAgainLeftOut, leftOutSentence } from "../categorize-pending";
 import { householdToday } from "../dates";
 import { activeCategories } from "../db/active-categories";
 import { decideCreate } from "../db/category-suggestions";
-import { runWith } from "../db/database";
 import { runningRecheck, startResortFor } from "../db/resort-start";
 import {
 	type NewCategorySuggestion,
@@ -17,8 +15,17 @@ import { hxTrigger } from "../htmx";
 import { DISPLAY_NAME_MAX } from "../limits";
 import { formatCents } from "../money";
 import { STARTED_ANNOUNCEMENT } from "../resort-toast";
-import { fileGroup, makeStoreRule } from "../rules/organize";
-import { createFromSuggestion } from "../rules/suggestions";
+import {
+	CategoryNotListed,
+	fileGroup,
+	GroupAlreadyFiled,
+	makeStoreRule,
+} from "../rules/organize";
+import {
+	createFromSuggestion,
+	NothingTicked,
+	SuggestionChanged,
+} from "../rules/suggestions";
 import { CategoryId, CategoryName } from "../settings/category-form";
 import {
 	decideFileGroup,
@@ -428,30 +435,27 @@ organize.post("/transactions/organize/suggestion", async (c) => {
 
 	// Organize ticks every purchase the card showed and files them whole, so a refusal for nothing ticked means another tab
 	// changed one of them: the same answer as a suggestion answered elsewhere.
-	const answered = await runWith(
-		c.env.DB,
-		decideCreate(createFromSuggestion, {
-			suggestionId,
-			ticked: ids,
-			shown: ids,
-			notes: {},
-			whole: true,
-			today: await householdToday(c.env.DB),
-			who: actor(c),
-		}).pipe(
-			Effect.map((saved) => ({ saved })),
-			Effect.catchTags({
-				SuggestionChanged: () => Effect.succeed({ refused: changed }),
-				NothingTicked: () => Effect.succeed({ refused: changed }),
-			}),
-			Effect.catch((refusal) =>
-				Effect.succeed({ refused: () => refused(refusal.say) }),
-			),
-		),
-	);
+	const answered = await decideCreate(c.env.DB, createFromSuggestion, {
+		suggestionId,
+		ticked: ids,
+		shown: ids,
+		notes: {},
+		whole: true,
+		today: await householdToday(c.env.DB),
+		who: actor(c),
+	});
 
-	if ("refused" in answered) return answered.refused();
-	const { saved } = answered;
+	if (!answered.ok) {
+		if (
+			answered.error instanceof SuggestionChanged ||
+			answered.error instanceof NothingTicked
+		)
+			return changed();
+
+		return refused(answered.error.say);
+	}
+
+	const saved = answered.value;
 
 	const result = {
 		name: saved.category.name,
@@ -552,48 +556,41 @@ organize.post("/transactions/organize", async (c) => {
 
 	// The rule decides, and one batch makes the category (for a new name), names the store and files its charges, so a
 	// refusal leaves no category behind.
-	const result = await runWith(
+	const result = await decideFileGroup(
 		c.env.DB,
-		decideFileGroup(
-			fileGroup,
-			{
-				merchantKeys: [...new Set(group.merchantKeys)],
-				groupName: group.name,
-				target: typedNew?.ok ? { name: typedNew.value } : { categoryId },
-				displayName: name,
-				who: actor(c),
-			},
-			await householdToday(c.env.DB),
-		).pipe(
-			Effect.map((saved) => ({ saved })),
-			Effect.catchTags({
-				GroupAlreadyFiled: () =>
-					Effect.succeed({ refused: alreadyCategorized }),
-				CategoryNotListed: (refusal) =>
-					Effect.succeed({
-						refused: () =>
-							renderOrganize(c, { ...values, categoryError: refusal.say }, 422),
-					}),
-			}),
-			Effect.catch((refusal) =>
-				Effect.succeed({
-					refused: () =>
-						renderOrganize(
-							c,
-							{ ...values, newCategoryError: refusal.say },
-							422,
-						),
-				}),
-			),
-		),
+		fileGroup,
+		{
+			merchantKeys: [...new Set(group.merchantKeys)],
+			groupName: group.name,
+			target: typedNew?.ok ? { name: typedNew.value } : { categoryId },
+			displayName: name,
+			who: actor(c),
+		},
+		await householdToday(c.env.DB),
 	);
 
-	if ("refused" in result) return result.refused();
-	const { filed } = result.saved;
+	if (!result.ok) {
+		if (result.error instanceof GroupAlreadyFiled) return alreadyCategorized();
+
+		if (result.error instanceof CategoryNotListed)
+			return renderOrganize(
+				c,
+				{ ...values, categoryError: result.error.say },
+				422,
+			);
+
+		return renderOrganize(
+			c,
+			{ ...values, newCategoryError: result.error.say },
+			422,
+		);
+	}
+
+	const { filed } = result.value;
 
 	const chosen = {
-		id: result.saved.categoryId,
-		name: result.saved.categoryName,
+		id: result.value.categoryId,
+		name: result.value.categoryName,
 	};
 
 	const count = filed.length;
@@ -638,17 +635,15 @@ organize.post("/transactions/organize/rule", async (c) => {
 
 	const next = `/transactions/organize${skips.size ? `?${skips}` : ""}`;
 
-	const { offer, written } = await runWith(
+	const { offer, written } = await decideStoreRule(
 		c.env.DB,
-		decideStoreRule(
-			makeStoreRule,
-			{
-				answer: form.get("answer") === "yes" ? "yes" : "not_now",
-				who: actor(c),
-			},
-			rowIdOrZero(textOf(form.get("store"))),
-			rowIdOrZero(textOf(form.get("category"))),
-		),
+		makeStoreRule,
+		{
+			answer: form.get("answer") === "yes" ? "yes" : "not_now",
+			who: actor(c),
+		},
+		rowIdOrZero(textOf(form.get("store"))),
+		rowIdOrZero(textOf(form.get("category"))),
 	);
 
 	if (!c.req.header("HX-Request")) return c.redirect(next, 303);

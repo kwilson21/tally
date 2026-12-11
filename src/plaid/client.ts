@@ -1,9 +1,6 @@
-import * as Data from "effect/Data";
-import * as Effect from "effect/Effect";
-import * as Predicate from "effect/Predicate";
-import * as Result from "effect/Result";
-import * as Schema from "effect/Schema";
+import { z } from "zod";
 import type { Json } from "../json";
+import { err, ok, type Result, TaggedError } from "../result";
 
 export type PlaidEnv = {
 	PLAID_CLIENT_ID?: string;
@@ -46,26 +43,38 @@ export class PlaidError extends Error {
 	}
 }
 
-// The client in Effect (decision 210, step 1). A call fails in one of three named ways, and a good answer is read
+// The client (decision 210, step 1). A call fails in one of three named ways, and a good answer is read
 // through its schema (decision 206), so a caller never holds a field Plaid did not send.
 
 /** Plaid could not be reached: the request failed, or took longer than the timeout. */
-export class PlaidUnreachable extends Data.TaggedError("PlaidUnreachable") {}
+export class PlaidUnreachable extends TaggedError("PlaidUnreachable") {}
 
 /** Plaid answered with something that is not JSON, or not the answer this call reads. */
-export class PlaidUnreadable extends Data.TaggedError("PlaidUnreadable") {}
+export class PlaidUnreadable extends TaggedError("PlaidUnreadable") {}
 
 /** Plaid refused. It carries Plaid's own three fields and nothing else of the answer, so no token is copied. */
-export class PlaidRefusal extends Data.TaggedError("PlaidRefusal")<{
+export class PlaidRefusal extends TaggedError("PlaidRefusal") {
 	readonly error_type: string | undefined;
 	readonly error_code: string | undefined;
 	readonly request_id: string | undefined;
-}> {}
+
+	constructor(fields: {
+		error_type: string | undefined;
+		error_code: string | undefined;
+		request_id: string | undefined;
+	}) {
+		super();
+		this.error_type = fields.error_type;
+		this.error_code = fields.error_code;
+		this.request_id = fields.request_id;
+	}
+}
 
 export type PlaidFailure = PlaidUnreachable | PlaidUnreadable | PlaidRefusal;
 
-/** How long one call may take, the request and the reading of its answer together. */
-export const TIMEOUT = "30 seconds";
+/** How long one call may take, the request and the reading of its answer together, in milliseconds. */
+export const TIMEOUT_MS = 30_000;
+export const TIMEOUT = TIMEOUT_MS;
 
 type PlaidBody = { [field: string]: JsonValue | undefined };
 
@@ -73,18 +82,21 @@ type PlaidBody = { [field: string]: JsonValue | undefined };
 type Sent = { ok: boolean; text: string };
 
 // A refusal's three fields, each read on its own, so one that is missing or not text leaves the other two.
-const ErrorType = Schema.Struct({ error_type: Schema.String });
-const ErrorCode = Schema.Struct({ error_code: Schema.String });
-const RequestId = Schema.Struct({ request_id: Schema.String });
+const ErrorType = z.object({ error_type: z.string() });
+const ErrorCode = z.object({ error_code: z.string() });
+const RequestId = z.object({ request_id: z.string() });
 
-const readField = <S extends Schema.ConstraintDecoder<unknown>>(
+function readField<S extends z.ZodType>(
 	schema: S,
-	body: JsonValue,
-): S["Type"] | undefined =>
-	Result.getOrUndefined(Schema.decodeUnknownResult(schema)(body));
+	body: unknown,
+): z.infer<S> | undefined {
+	const parsed = schema.safeParse(body);
+
+	return parsed.success ? parsed.data : undefined;
+}
 
 /** What Plaid said when it refused; nothing else of the answer is kept. */
-const refusalOf = (body: JsonValue) =>
+const refusalOf = (body: unknown) =>
 	new PlaidRefusal({
 		error_type: readField(ErrorType, body)?.error_type,
 		error_code: readField(ErrorCode, body)?.error_code,
@@ -92,24 +104,41 @@ const refusalOf = (body: JsonValue) =>
 	});
 
 /**
- * Asks Plaid one thing and reads the answer through `answer`. The timeout interrupts the request, which aborts it
- * through the signal the request is given.
+ * Asks Plaid one thing and reads the answer through `answer`. The timeout aborts the request and the reading of its
+ * answer through one `AbortController` signal.
  */
-export const askPlaid = <S extends Schema.ConstraintDecoder<unknown>>(
+export async function askPlaid<S extends z.ZodType>(
 	env: PlaidEnv,
 	path: string,
 	body: PlaidBody,
 	answer: S,
 	fetchImpl: typeof fetch = fetch,
-): Effect.Effect<S["Type"], PlaidFailure> => {
+	options: { timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<Result<z.infer<S>, PlaidFailure>> {
 	const baseUrl =
 		env.PLAID_ENV === "production"
 			? "https://production.plaid.com"
 			: "https://sandbox.plaid.com";
 
-	// The request and the reading of its answer share one signal, so a timeout stops the download too.
-	const send = Effect.tryPromise({
-		try: async (signal): Promise<Sent> => {
+	const controller = new AbortController();
+	const onExternalAbort = () => controller.abort();
+
+	if (options.signal) {
+		if (options.signal.aborted) controller.abort();
+		else
+			options.signal.addEventListener("abort", onExternalAbort, { once: true });
+	}
+
+	const timer = setTimeout(
+		() => controller.abort(),
+		options.timeoutMs ?? TIMEOUT_MS,
+	);
+
+	let sent: Sent;
+
+	try {
+		// The request and the reading of its answer share one signal, so a timeout stops the download too.
+		const send = async (): Promise<Sent> => {
 			const response = await fetchImpl(`${baseUrl}${path}`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
@@ -118,60 +147,66 @@ export const askPlaid = <S extends Schema.ConstraintDecoder<unknown>>(
 					client_id: env.PLAID_CLIENT_ID,
 					secret: env.PLAID_SECRET,
 				}),
-				signal,
+				signal: controller.signal,
 			});
 
 			return { ok: response.ok, text: await response.text() };
-		},
-		catch: () => new PlaidUnreachable(),
-	});
+		};
 
-	const read = (sent: Sent) =>
-		Effect.try({
-			try: (): JsonValue => JSON.parse(sent.text),
-			catch: () => new PlaidUnreadable(),
+		const aborted = new Promise<never>((_resolve, reject) => {
+			if (controller.signal.aborted) {
+				reject(new PlaidUnreachable());
+
+				return;
+			}
+
+			controller.signal.addEventListener(
+				"abort",
+				() => reject(new PlaidUnreachable()),
+				{ once: true },
+			);
 		});
 
-	return send.pipe(
-		Effect.timeoutOrElse({
-			duration: TIMEOUT,
-			orElse: () => Effect.fail(new PlaidUnreachable()),
-		}),
-		Effect.flatMap((sent) =>
-			Effect.flatMap(
-				read(sent),
-				(json): Effect.Effect<S["Type"], PlaidFailure> => {
-					if (!sent.ok) return Effect.fail(refusalOf(json));
-					const decoded = Schema.decodeUnknownResult(answer)(json);
+		sent = await Promise.race([send(), aborted]);
+	} catch {
+		return err(new PlaidUnreachable());
+	} finally {
+		clearTimeout(timer);
+		options.signal?.removeEventListener("abort", onExternalAbort);
+	}
 
-					return Result.isSuccess(decoded)
-						? Effect.succeed(decoded.success)
-						: Effect.fail(new PlaidUnreadable());
-				},
-			),
-		),
-	);
-};
+	let json: unknown;
+
+	try {
+		json = JSON.parse(sent.text);
+	} catch {
+		return err(new PlaidUnreadable());
+	}
+
+	if (!sent.ok) return err(refusalOf(json));
+	const decoded = answer.safeParse(json);
+
+	return decoded.success ? ok(decoded.data) : err(new PlaidUnreadable());
+}
 
 /** A failure as the error the older callers catch: Plaid's three fields for a refusal, and none otherwise. */
 const thrown = (failure: PlaidFailure) =>
-	new PlaidError(Predicate.isTagged(failure, "PlaidRefusal") ? failure : {});
+	new PlaidError(failure instanceof PlaidRefusal ? failure : {});
 
 /**
- * Runs a call for a caller that is not in Effect yet, and throws `PlaidError` when it fails, as the client always
- * did. The sync's page loop and the webhook's key check use it until their own steps (decision 210).
+ * Runs a call and throws `PlaidError` when it fails, as the client always did.
  */
 export async function orThrow<A>(
-	asked: Effect.Effect<A, PlaidFailure>,
+	asked: Promise<Result<A, PlaidFailure>>,
 ): Promise<A> {
-	const result = await Effect.runPromise(Effect.result(asked));
+	const result = await asked;
 
-	if (Result.isSuccess(result)) return result.success;
+	if (result.ok) return result.value;
 
-	throw thrown(result.failure);
+	throw thrown(result.error);
 }
 
-/** One call whose answer is not read here: the caller checks it, for the callers that are not in Effect yet. */
+/** One call whose answer is not read here: the caller checks it. */
 export async function plaidPost(
 	env: PlaidEnv,
 	path: string,
@@ -179,7 +214,7 @@ export async function plaidPost(
 	fetchImpl: typeof fetch = fetch,
 ): Promise<Json> {
 	const parsed = await orThrow(
-		askPlaid(env, path, body, Schema.Unknown, fetchImpl),
+		askPlaid(env, path, body, z.unknown(), fetchImpl),
 	);
 
 	// SAFETY: parsed is the answer askPlaid read with JSON.parse, so it is a JSON value; no caller reads it as more until it has checked it.
@@ -206,7 +241,7 @@ export const createLinkToken = (
 		env,
 		"/link/token/create",
 		body,
-		Schema.Struct({ link_token: Schema.String }),
+		z.object({ link_token: z.string() }),
 		fetchImpl,
 	);
 
@@ -219,15 +254,15 @@ export const exchangePublicToken = (
 		env,
 		"/item/public_token/exchange",
 		{ public_token: publicToken },
-		Schema.Struct({ access_token: Schema.String, item_id: Schema.String }),
+		z.object({ access_token: z.string(), item_id: z.string() }),
 		fetchImpl,
 	);
 
 /** An item as Plaid describes it. Its `error` is null while the login works, and Plaid's own object while it does not. */
-const Item = Schema.Struct({
-	item: Schema.Struct({
-		institution_id: Schema.optional(Schema.NullOr(Schema.String)),
-		error: Schema.optional(Schema.Unknown),
+const Item = z.object({
+	item: z.object({
+		institution_id: z.string().nullable().optional(),
+		error: z.unknown().optional(),
 	}),
 });
 
@@ -246,26 +281,27 @@ export const removeItem = (
 		env,
 		"/item/remove",
 		{ access_token: accessToken },
-		Schema.Struct({ request_id: Schema.optional(Schema.String) }),
+		z.object({ request_id: z.string().optional() }),
 		fetchImpl,
 	);
 
-const Institution = Schema.Struct({
-	institution: Schema.optional(
-		Schema.Struct({ name: Schema.optional(Schema.String) }),
-	),
+const Institution = z.object({
+	institution: z.object({ name: z.string().optional() }).optional(),
 });
 
 /** The institution's name, or undefined when Plaid gives none. */
-export const getInstitutionName = (
+export const getInstitutionName = async (
 	env: PlaidEnv,
 	institutionId: string,
 	fetchImpl?: typeof fetch,
-) =>
-	askPlaid(
+): Promise<Result<string | undefined, PlaidFailure>> => {
+	const result = await askPlaid(
 		env,
 		"/institutions/get_by_id",
 		{ institution_id: institutionId, country_codes: ["US"] },
 		Institution,
 		fetchImpl,
-	).pipe(Effect.map((answer) => answer.institution?.name));
+	);
+
+	return result.ok ? ok(result.value.institution?.name) : result;
+};

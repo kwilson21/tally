@@ -3,18 +3,17 @@
 // ticked. Nothing moves until the person taps Add. The card is recomputed from the filed purchase's id on every
 // draw, so the URL carries only that id, never bank text. No Jev call, no AI call, nothing in the background.
 
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
-import * as Predicate from "effect/Predicate";
+import { ok, type Result } from "../result";
 import {
 	addMoreLikeThis as addMore,
+	CardChanged,
 	type MoreFacts,
 	type MoreRequest,
 	type MoreWrite,
 } from "../rules/suggestions";
+import type { Decided } from "../rules/terms";
 import { groupBySameCleanedText, type SameTextRow } from "../same-text-matches";
 import { COUNTED_JOINS } from "./counted-month";
-import { Database, runWith } from "./database";
 import { decideAndSave, guardedSave } from "./guarded-save";
 import { merchantKeySql } from "./merchant-key";
 import { jevSaysMixedSql } from "./mixed-trip";
@@ -298,63 +297,62 @@ const guardRaised = leftEmpty("maybe_answers", "confidence");
  * Reads the Add's facts, asks the rule and saves what it decides in one batch, asking again on fresh facts when the
  * guard raises (decideAndSave). Answers with the category's name, how many purchases moved and how many were left.
  */
-export const decideMore = <E>(
+export const decideMore = async <E>(
+	db: D1Database,
 	moreRule: {
 		decide: (
 			request: MoreRequest,
 			facts: MoreFacts,
-		) => Effect.Effect<Option.Option<MoreWrite>, E>;
+		) => Decided<MoreWrite, E> | Promise<Decided<MoreWrite, E>>;
 	},
 	request: MoreRequest,
 	posted: number[],
-) =>
-	Effect.gen(function* () {
-		const db = yield* Database;
-
-		const { decided } = yield* decideAndSave({
-			facts: Effect.promise(() => moreFacts(db, request.filedId, posted)),
-			decide: (facts) => moreRule.decide(request, facts),
-			save: (write) =>
-				guardedSave(
-					() => db.batch(moreStatements(db, write, posted)),
-					guardRaised,
-				),
-			gaveUp: "The purchases kept changing while they were being added.",
-		});
-
-		const write = Option.getOrUndefined(decided);
-
-		return {
-			name: write?.name ?? "",
-			moved: write?.move.length ?? 0,
-			skipped: write?.skipped ?? 0,
-		};
+): Promise<Result<{ name: string; moved: number; skipped: number }, E>> => {
+	const result = await decideAndSave({
+		facts: () => moreFacts(db, request.filedId, posted),
+		decide: (facts) => moreRule.decide(request, facts),
+		save: (write) =>
+			guardedSave(
+				() => db.batch(moreStatements(db, write, posted)),
+				guardRaised,
+			),
+		gaveUp: "The purchases kept changing while they were being added.",
 	});
+
+	if (!result.ok) return result;
+
+	const write =
+		result.value.decided.kind === "write"
+			? result.value.decided.save
+			: undefined;
+
+	return ok({
+		name: write?.name ?? "",
+		moved: write?.move.length ?? 0,
+		skipped: write?.skipped ?? 0,
+	});
+};
 
 /**
  * Add, as the rule decides it (decision 157): files the ticked purchases that are in the filed purchase's group into
  * its category. `category` is the category the card showed: when the filed purchase is in another one now, or its
  * category is archived, the card is stale and nothing moves.
  */
-export const addMoreLikeThis = (
+export const addMoreLikeThis = async (
 	db: D1Database,
 	input: { filedId: number; category: number; ticked: number[]; who: string },
-): Promise<AddResult> =>
-	runWith(
+): Promise<AddResult> => {
+	const result = await decideMore(
 		db,
-		decideMore(
-			addMore,
-			{ filedId: input.filedId, categoryId: input.category, who: input.who },
-			input.ticked,
-		).pipe(
-			Effect.match({
-				onSuccess: (added): AddResult => ({ ok: true, ...added }),
-				onFailure: (refusal): AddResult => ({
-					ok: false,
-					reason: Predicate.isTagged(refusal, "CardChanged")
-						? "changed"
-						: "gone",
-				}),
-			}),
-		),
+		addMore,
+		{ filedId: input.filedId, categoryId: input.category, who: input.who },
+		input.ticked,
 	);
+
+	if (result.ok) return { ok: true, ...result.value };
+
+	return {
+		ok: false,
+		reason: result.error instanceof CardChanged ? "changed" : "gone",
+	};
+};

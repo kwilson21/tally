@@ -1,6 +1,5 @@
 // What the Settings form may save for a category, checked before anything is written (spec §7).
-import * as Schema from "effect/Schema";
-import * as SchemaGetter from "effect/SchemaGetter";
+import { z } from "zod";
 import { NONE_FIT } from "../ai/decide";
 import { readAtEdge, readText } from "../edge";
 import { ROW_ID_DIGITS, textOf } from "../edge-kinds";
@@ -38,39 +37,29 @@ export const normalizeName = (name: string) =>
  * A typed category name, at the edge (decision 206): text in, the tidied name out, or one of the two sentences. Whether
  * the name is free is for the rules (src/rules/categories.ts), which know the stored list.
  */
-export const CategoryName = Schema.String.pipe(
-	Schema.decodeTo(Schema.String, {
-		decode: readText<string>((text) => {
-			const name = normalizeName(text);
+export const CategoryName = readText<string>((text) => {
+	const name = normalizeName(text);
 
-			if (name === "") return { say: "Give the category a name." };
+	if (name === "") return { say: "Give the category a name." };
 
-			return name.length <= CATEGORY_NAME_MAX
-				? { value: name }
-				: { say: `Keep the name to ${CATEGORY_NAME_MAX} characters.` };
-		}),
-		encode: SchemaGetter.passthrough(),
-	}),
-);
+	return name.length <= CATEGORY_NAME_MAX
+		? { value: name }
+		: { say: `Keep the name to ${CATEGORY_NAME_MAX} characters.` };
+});
 
 /**
  * A category's id from the address or a form: a whole number above zero, written with digits only (the digits RowId
  * reads, edge-kinds.ts). A leading zero, a sign, a space, a decimal point, an exponent or hex is refused, as any other
  * non-id is.
  */
-export const CategoryId = Schema.String.pipe(
-	Schema.decodeTo(Schema.Number, {
-		decode: readText<number>((text) =>
-			ROW_ID_DIGITS.test(text)
-				? { value: Number(text) }
-				: { say: "That is not a category." },
-		),
-		encode: SchemaGetter.transform((id: number) => String(id)),
-	}),
+export const CategoryId = readText<number>((text) =>
+	ROW_ID_DIGITS.test(text)
+		? { value: Number(text) }
+		: { say: "That is not a category." },
 );
 
 /** Which way a category moves in the list, from the address. */
-export const MoveDirection = Schema.Literals(["up", "down"]);
+export const MoveDirection = z.enum(["up", "down"]);
 
 /**
  * A category name as the form compares it: ignoring case (Unicode-aware, unlike SQL NOCASE) and spacing. It is stored

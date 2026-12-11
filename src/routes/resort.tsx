@@ -1,6 +1,4 @@
-import * as Effect from "effect/Effect";
 import { type Context, Hono } from "hono";
-import { runWith } from "../db/database";
 import {
 	closeToastOnce,
 	decideUndo,
@@ -133,15 +131,14 @@ resort.post("/resort/undo", async (c) => {
 	const known = target !== null && Object.hasOwn(AGAIN, target.pathname);
 
 	// An empty token names no run, so the rule finds no record and refuses as it does for an Undo that has closed.
-	const { message, type } = await runWith(
-		c.env.DB,
-		decideUndo(undoResort, { runId, now: Date.now() }).pipe(
-			Effect.map((put) => undoWords({ ...put, expired: false })),
-			Effect.catchTag("UndoExpired", (refusal) =>
-				Effect.succeed({ message: refusal.say, type: "error" as const }),
-			),
-		),
-	);
+	const undoResult = await decideUndo(c.env.DB, undoResort, {
+		runId,
+		now: Date.now(),
+	});
+
+	const { message, type } = undoResult.ok
+		? undoWords({ ...undoResult.value, expired: false })
+		: { message: undoResult.error.say, type: "error" as const };
 
 	if (!c.req.header("HX-Request")) {
 		return c.redirect(

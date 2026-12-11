@@ -1,14 +1,9 @@
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
-import * as SchemaGetter from "effect/SchemaGetter";
 import { type Context, Hono } from "hono";
 import type { Child } from "hono/jsx";
 import { actor } from "../actor";
 import { addressOf } from "../address";
 import { MAX_CENTS_PER_AMOUNT } from "../budget";
 import { householdToday, monthName, monthsBefore, shortDay } from "../dates";
-import { runWith } from "../db/database";
 import {
 	addPlanStatements,
 	decideDeletePlan,
@@ -35,6 +30,7 @@ import {
 	editPlan,
 	linkPayment,
 	movePlan,
+	PlanAlreadyPaid,
 	type PlanFields,
 	PlanGone,
 	PlanMovedOrPaid,
@@ -166,51 +162,36 @@ type PlanFormFields = {
 };
 
 /** A plan's name, already trimmed: a name is said, and at most PLAN_NAME_MAX characters (at the edge, #1006). */
-const PlanName = Schema.String.pipe(
-	Schema.decodeTo(Schema.String, {
-		decode: readText<string>((text) => {
-			if (text === "") return { say: "Say what it's for." };
+const PlanName = readText<string>((text) => {
+	if (text === "") return { say: "Say what it's for." };
 
-			return text.length > PLAN_NAME_MAX
-				? { say: `Keep the name under ${PLAN_NAME_MAX} characters.` }
-				: { value: text };
-		}),
-		encode: SchemaGetter.passthrough(),
-	}),
-);
+	return text.length > PLAN_NAME_MAX
+		? { say: `Keep the name under ${PLAN_NAME_MAX} characters.` }
+		: { value: text };
+});
 
 /** A plan's amount as integer cents: toCents's dollars, above $0 and small enough to hold in cents (at the edge). */
-const PlanAmount = Schema.String.pipe(
-	Schema.decodeTo(Schema.Number, {
-		decode: readText<number>((text) => {
-			let cents = 0;
+const PlanAmount = readText<number>((text) => {
+	let cents = 0;
 
-			try {
-				cents = toCents(text);
-			} catch {
-				return { say: "Enter an amount greater than $0." };
-			}
+	try {
+		cents = toCents(text);
+	} catch {
+		return { say: "Enter an amount greater than $0." };
+	}
 
-			if (!Number.isSafeInteger(cents) || cents > MAX_CENTS_PER_AMOUNT)
-				return { say: "Enter a smaller amount in dollars and cents." };
+	if (!Number.isSafeInteger(cents) || cents > MAX_CENTS_PER_AMOUNT)
+		return { say: "Enter a smaller amount in dollars and cents." };
 
-			return cents > 0
-				? { value: cents }
-				: { say: "Enter an amount greater than $0." };
-		}),
-		encode: SchemaGetter.transform((cents: number) => (cents / 100).toFixed(2)),
-	}),
-);
+	return cents > 0
+		? { value: cents }
+		: { say: "Enter an amount greater than $0." };
+});
 
 /** A month the sheet offers, one of `offered` (at the edge): the list depends on the household's today, so it is passed in. */
 const planMonth = (offered: readonly string[]) =>
-	Schema.String.pipe(
-		Schema.decodeTo(Schema.String, {
-			decode: readText<string>((text) =>
-				offered.includes(text) ? { value: text } : { say: "Choose a month." },
-			),
-			encode: SchemaGetter.passthrough(),
-		}),
+	readText<string>((text) =>
+		offered.includes(text) ? { value: text } : { say: "Choose a month." },
 	);
 
 /**
@@ -272,14 +253,12 @@ plans.post("/plans", async (c) => {
 
 	if (Object.keys(errors).length > 0)
 		return sheetPage(c, { values, errors }, today);
-	await runWith(
+	await decidePlan(
 		c.env.DB,
-		decidePlan(
-			addPlan,
-			{ ...fields, who: actor(c) },
-			async () => null,
-			addPlanStatements,
-		),
+		addPlan,
+		{ ...fields, who: actor(c) },
+		async () => null,
+		addPlanStatements,
 	);
 
 	if (!c.req.header("HX-Request")) return c.redirect("/bills", 303);
@@ -296,18 +275,17 @@ plans.post("/plans/undo-delete", async (c) => {
 	const read = readAtEdge(Token, posted);
 
 	// A token that is not one of Tally's names no held delete, so the rule refuses it as it refuses one that expired.
-	const restored = read.ok
-		? await runWith(
-				c.env.DB,
-				decideRestorePlan(restorePlan, {
-					token: read.value,
-					now: Date.now(),
-				}).pipe(
-					Effect.map(({ decided }) => Option.getOrNull(decided)),
-					Effect.catchTag("PlanUndoExpired", () => Effect.succeed(null)),
-				),
-			)
+	const restoreResult = read.ok
+		? await decideRestorePlan(c.env.DB, restorePlan, {
+				token: read.value,
+				now: Date.now(),
+			})
 		: null;
+
+	const restored =
+		restoreResult?.ok && restoreResult.value.decided.kind === "write"
+			? restoreResult.value.decided.save
+			: null;
 
 	const today = await householdToday(c.env.DB);
 
@@ -488,26 +466,19 @@ plans.post("/plans/:id/link", async (c) => {
 
 	// The rule says why a link is refused, in the bill side's words (decision 82). A plan paid by the time its link is
 	// sent says so first, as a paid bill month does (#623), and the page names the plan.
-	const refusal = await runWith(
-		c.env.DB,
-		decideLinkPayment(linkPayment, {
-			id,
-			transactionId: payment.ok ? payment.value : 0,
-		}).pipe(
-			Effect.as(null),
-			Effect.catchTag("PlanAlreadyPaid", () =>
-				Effect.succeed({
-					_tag: "paid" as const,
-					say: `${plan.name} is already paid.`,
-				}),
-			),
-			Effect.catch((refused) => Effect.succeed(refused)),
-		),
-	);
+	const linkResult = await decideLinkPayment(c.env.DB, linkPayment, {
+		id,
+		transactionId: payment.ok ? payment.value : 0,
+	});
 
-	if (refusal?._tag === "PlanGone") return c.notFound();
+	if (!linkResult.ok) {
+		if (linkResult.error instanceof PlanGone) return c.notFound();
 
-	if (refusal) return planPage(c, id, refusal.say);
+		if (linkResult.error instanceof PlanAlreadyPaid)
+			return planPage(c, id, `${plan.name} is already paid.`);
+
+		return planPage(c, id, linkResult.error.say);
+	}
 
 	// Linking stays on the plan's page, which now shows it paid (decision 101), as the bill page's link does.
 	if (!c.req.header("HX-Request")) return c.redirect(`/plans/${id}`, 303);
@@ -532,13 +503,12 @@ plans.post("/plans/:id/unlink", async (c) => {
 	const opener = form.opener === "plan";
 
 	// A stale sheet's second Unlink finds the plan unpaid already, and the rule has nothing to do.
-	const unlinked = await runWith(
-		c.env.DB,
-		decideUnlinkPayment(unlinkPayment, { id }).pipe(
-			Effect.map(({ decided }) => Option.isSome(decided)),
-			Effect.catchTag("PlanGone", () => Effect.succeed(false)),
-		),
-	);
+	const unlinkResult = await decideUnlinkPayment(c.env.DB, unlinkPayment, {
+		id,
+	});
+
+	const unlinked =
+		unlinkResult.ok && unlinkResult.value.decided.kind === "write";
 
 	const today = await householdToday(c.env.DB);
 
@@ -569,13 +539,12 @@ plans.post("/plans/:id/move", async (c) => {
 	const month = today.slice(0, 7);
 	const plan = await loadPlan(c.env.DB, id);
 
-	const moved = await runWith(
-		c.env.DB,
-		decideMovePlan(movePlan, { id, toMonth: month }).pipe(
-			Effect.as(true),
-			Effect.catchTag("PlanMovedOrPaid", () => Effect.succeed(false)),
-		),
-	);
+	const moveResult = await decideMovePlan(c.env.DB, movePlan, {
+		id,
+		toMonth: month,
+	});
+
+	const moved = moveResult.ok;
 
 	if (!c.req.header("HX-Request")) return c.redirect("/bills", 303);
 
@@ -607,13 +576,13 @@ async function deletePlan(c: Context<App>, verb: "Deleted" | "Dropped") {
 	// The Undo's token and the time are made here and handed to the rule (decision 195).
 	const token = crypto.randomUUID();
 
-	const held = await runWith(
-		c.env.DB,
-		decideDeletePlan(deletePlanRule, { id, token, now: Date.now() }).pipe(
-			Effect.as(true),
-			Effect.catchTag("PlanGone", () => Effect.succeed(false)),
-		),
-	);
+	const deleteResult = await decideDeletePlan(c.env.DB, deletePlanRule, {
+		id,
+		token,
+		now: Date.now(),
+	});
+
+	const held = deleteResult.ok;
 
 	const today = await householdToday(c.env.DB);
 
@@ -669,18 +638,13 @@ plans.post("/plans/:id", async (c) => {
 		return sheetPage(c, { plan, values, errors, opener }, today);
 
 	// Deleted after this handler read it: the rule refuses, and the answer is the gone one a delete gives (#202).
-	const { saved, unlinked } = await runWith(
-		c.env.DB,
-		decideEditPlan(editPlan, { id, fields }).pipe(
-			Effect.map(({ decided }) => ({
-				saved: true,
-				unlinked: Option.getOrUndefined(decided)?.unlinked ?? false,
-			})),
-			Effect.catchTag("PlanGone", () =>
-				Effect.succeed({ saved: false, unlinked: false }),
-			),
-		),
-	);
+	const editResult = await decideEditPlan(c.env.DB, editPlan, { id, fields });
+	const saved = editResult.ok;
+
+	const unlinked =
+		editResult.ok && editResult.value.decided.kind === "write"
+			? editResult.value.decided.save.unlinked
+			: false;
 
 	// Deleted after this save read it: the answer is the gone one a delete gives, never "Saved" or the plan's address (#202).
 	if (!saved) {

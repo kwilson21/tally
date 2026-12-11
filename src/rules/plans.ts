@@ -4,7 +4,7 @@
 // parses, reads a clock or touches the database. Whether a payment can pay a plan is the picker's own check
 // (canPayPlanSql in src/db/planned-expenses.ts), read as a fact, so the list and the rule cannot disagree. The saves'
 // guards are in src/db/plan-saves.ts (decision 190).
-import * as Data from "effect/Data";
+import { TaggedError } from "../result";
 import { UNDO_MS } from "../undo";
 import { rule, term, unless } from "./terms";
 
@@ -20,35 +20,35 @@ export type PlanFacts = {
 
 // The refusals: one class each, with the sentence a person reads.
 
-export class PlanGone extends Data.TaggedError("PlanGone") {
+export class PlanGone extends TaggedError("PlanGone") {
 	readonly say = "That planned expense is already gone.";
 }
 
-export class PlanMovedOrPaid extends Data.TaggedError("PlanMovedOrPaid") {
+export class PlanMovedOrPaid extends TaggedError("PlanMovedOrPaid") {
 	readonly say = "That planned expense is already moved or paid.";
 }
 
 /** The page names the plan in this sentence ("Rent is already paid."); a rule sheet has no plan to name. */
-export class PlanAlreadyPaid extends Data.TaggedError("PlanAlreadyPaid") {
+export class PlanAlreadyPaid extends TaggedError("PlanAlreadyPaid") {
 	readonly say = "The planned expense is already paid.";
 }
 
-export class PaymentPaysABill extends Data.TaggedError("PaymentPaysABill") {
+export class PaymentPaysABill extends TaggedError("PaymentPaysABill") {
 	readonly say = "That payment already pays a bill.";
 }
 
-export class PaymentPaysAPlan extends Data.TaggedError("PaymentPaysAPlan") {
+export class PaymentPaysAPlan extends TaggedError("PaymentPaysAPlan") {
 	readonly say = "That payment already pays a planned expense.";
 }
 
-export class PaymentCannotBeLinked extends Data.TaggedError(
+export class PaymentCannotBeLinked extends TaggedError(
 	"PaymentCannotBeLinked",
 ) {
 	readonly say =
 		"That payment can't be linked. It may already pay a bill or a planned expense.";
 }
 
-export class PlanUndoExpired extends Data.TaggedError("PlanUndoExpired") {
+export class PlanUndoExpired extends TaggedError("PlanUndoExpired") {
 	readonly say = "Undo expired. The planned expense stays deleted.";
 }
 

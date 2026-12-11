@@ -1,11 +1,9 @@
 // How the push rule (src/rules/push.ts) reads its facts and saves what it decides (decisions 190 and 206). The rule decides in
 // TypeScript; the database only checks that what the rule read has not changed since, and raises an error when it has,
 // so a device is never stored for a person removed a moment earlier, and the cap is never worked out on stale rows.
-import * as Effect from "effect/Effect";
-import type * as Option from "effect/Option";
 import type { DeviceFacts, DeviceRequest, DeviceWrite } from "../rules/push";
-import { Database } from "./database";
-import { ChangedSinceRead, decideAndSave } from "./guarded-save";
+import type { Decided } from "../rules/terms";
+import { decideAndSave, guardedSave } from "./guarded-save";
 import { leftEmpty } from "./refused";
 
 /** Whether the person (?1) is a member now, as SQL: 1 or 0. */
@@ -94,33 +92,22 @@ export const devicesChangedSinceRead = leftEmpty(
  * raises (decideAndSave).
  */
 export const decideDevice = <E>(
+	db: D1Database,
 	deviceRule: {
 		decide: (
 			request: DeviceRequest,
 			facts: DeviceFacts,
-		) => Effect.Effect<Option.Option<DeviceWrite>, E>;
+		) => Decided<DeviceWrite, E> | Promise<Decided<DeviceWrite, E>>;
 	},
 	request: DeviceRequest,
 ) =>
-	Effect.gen(function* () {
-		const db = yield* Database;
-
-		return yield* decideAndSave({
-			facts: Effect.promise(() =>
-				deviceFacts(db, request.member, request.endpoint),
+	decideAndSave({
+		facts: () => deviceFacts(db, request.member, request.endpoint),
+		decide: (facts) => deviceRule.decide(request, facts),
+		save: (write) =>
+			guardedSave(
+				() => db.batch(deviceSaveStatements(db, write)),
+				devicesChangedSinceRead,
 			),
-			decide: (facts) => deviceRule.decide(request, facts),
-			save: (write) =>
-				Effect.tryPromise({
-					try: () => db.batch(deviceSaveStatements(db, write)),
-					catch: (cause) => cause,
-				}).pipe(
-					Effect.catch((cause) =>
-						cause instanceof Error && devicesChangedSinceRead(cause)
-							? Effect.fail(new ChangedSinceRead())
-							: Effect.die(cause),
-					),
-				),
-			gaveUp: "The person's devices kept changing while one was being saved.",
-		});
+		gaveUp: "The person's devices kept changing while one was being saved.",
 	});

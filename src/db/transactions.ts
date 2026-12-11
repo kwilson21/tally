@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { alias } from "drizzle-orm/sqlite-core";
-import * as Schema from "effect/Schema";
+import { z } from "zod";
 import type { JevInput } from "../ai/categorize";
 import { confidenceBasisPoints } from "../ai/confidence";
 import type { Decision } from "../ai/decide";
@@ -959,14 +959,12 @@ export async function refundPurchases(
 }
 
 /** The rows the SELECT's json_group_array of json_object writes: name, date and part (0 or 1). */
-const OwnedNamesSchema = Schema.mutable(
-	Schema.Array(
-		Schema.Struct({
-			name: Schema.String,
-			date: Schema.String,
-			part: Schema.Number,
-		}),
-	),
+const OwnedNamesSchema = z.array(
+	z.looseObject({
+		name: z.string(),
+		date: z.string(),
+		part: z.custom<number>((v) => typeof v === "number"),
+	}),
 );
 
 /**

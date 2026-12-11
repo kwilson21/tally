@@ -1,7 +1,7 @@
 // The feedback form at the edge (decision 206): the posted fields in, a typed request out. Nothing here can fail: a
 // field Tally does not know falls back to its plain value, and whether the message may be sent is for the rule
 // (src/rules/feedback.ts).
-import * as Schema from "effect/Schema";
+import { z } from "zod";
 import { readAtEdge } from "../edge";
 import { textOf, textOrNull } from "../edge-kinds";
 import { normalizeContextText } from "./diagnostics";
@@ -30,7 +30,7 @@ const oneOf = <const Words extends readonly [string, ...string[]]>(
 	text: string,
 	otherwise: Words[number],
 ): Words[number] => {
-	const read = readAtEdge(Schema.Literals(words), text);
+	const read = readAtEdge(z.enum(words), text);
 
 	return read.ok ? read.value : otherwise;
 };

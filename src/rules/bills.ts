@@ -3,44 +3,44 @@
 // takes a typed request and what is stored, and is written as a list of its parts (`rule`, in ./terms). Nothing here
 // parses, reads a clock or touches the database. The saves are the older functions that re-check each row in SQL as
 // they write (decision 209), so a change between the read and the save is still refused there.
-import * as Data from "effect/Data";
 import {
 	duplicateBillName,
 	needsBigAmountConfirm,
 	sameBillName,
 } from "../bills/guards";
+import { TaggedError } from "../result";
 import { rule, term, unless } from "./terms";
 
 // The refusals: one class each. Where the page's sentence names a month, an amount or another bill, the page composes it.
 
 /** The bill is not there: the page answers 404. */
-export class BillGone extends Data.TaggedError("BillGone") {
+export class BillGone extends TaggedError("BillGone") {
 	readonly say = "That bill is gone.";
 }
 
 /** The merchant is not on the possible bills list: the page answers 404. */
-export class NotAPossibleBill extends Data.TaggedError("NotAPossibleBill") {
+export class NotAPossibleBill extends TaggedError("NotAPossibleBill") {
 	readonly say = "That isn't a possible bill any more.";
 }
 
 /** The edge could not read a field; the page shows the edge's own sentence under each one. */
-export class BillFormNotRead extends Data.TaggedError("BillFormNotRead") {
+export class BillFormNotRead extends TaggedError("BillFormNotRead") {
 	readonly say = "Check the bill's fields.";
 }
 
-export class BillCategoryGone extends Data.TaggedError("BillCategoryGone") {
+export class BillCategoryGone extends TaggedError("BillCategoryGone") {
 	readonly field = "category_id";
 	readonly say = "Choose an existing category.";
 }
 
 /** The page names the other bill. */
-export class BillNameTaken extends Data.TaggedError("BillNameTaken") {
+export class BillNameTaken extends TaggedError("BillNameTaken") {
 	readonly field = "name";
 	readonly say = "Another bill already has that name.";
 }
 
 /** The page names the amount. */
-export class BigAmountNotConfirmed extends Data.TaggedError(
+export class BigAmountNotConfirmed extends TaggedError(
 	"BigAmountNotConfirmed",
 ) {
 	readonly field = "amount";
@@ -48,55 +48,49 @@ export class BigAmountNotConfirmed extends Data.TaggedError(
 }
 
 /** The page puts its sentence under the field that changed. */
-export class ScheduleHasPayments extends Data.TaggedError(
-	"ScheduleHasPayments",
-) {
+export class ScheduleHasPayments extends TaggedError("ScheduleHasPayments") {
 	readonly say =
 		"This bill has payments linked. To change its schedule, deactivate it and add a new bill.";
 }
 
-export class NameBlank extends Data.TaggedError("NameBlank") {
+export class NameBlank extends TaggedError("NameBlank") {
 	readonly say = "Enter a name.";
 }
 
-export class ChooseAPaymentAndMonth extends Data.TaggedError(
+export class ChooseAPaymentAndMonth extends TaggedError(
 	"ChooseAPaymentAndMonth",
 ) {
 	readonly say = "Choose a payment and month.";
 }
 
 /** The page names the month. */
-export class MonthAlreadyPaid extends Data.TaggedError("MonthAlreadyPaid") {
+export class MonthAlreadyPaid extends TaggedError("MonthAlreadyPaid") {
 	readonly say = "That month's bill is already paid.";
 }
 
-export class PaysAPlannedExpense extends Data.TaggedError(
-	"PaysAPlannedExpense",
-) {
+export class PaysAPlannedExpense extends TaggedError("PaysAPlannedExpense") {
 	readonly say = "That payment already pays a planned expense.";
 }
 
 /** The page names the days and the month. */
-export class NotWithinTheWindow extends Data.TaggedError("NotWithinTheWindow") {
+export class NotWithinTheWindow extends TaggedError("NotWithinTheWindow") {
 	readonly say = "That payment isn't close enough to that month's bill.";
 }
 
 /** No linked payment is the one named: the page answers 404. */
-export class NoSuchLinkedPayment extends Data.TaggedError(
-	"NoSuchLinkedPayment",
-) {
+export class NoSuchLinkedPayment extends TaggedError("NoSuchLinkedPayment") {
 	readonly say = "That payment isn't linked to this month.";
 }
 
-export class UnlinkUndoGone extends Data.TaggedError("UnlinkUndoGone") {
+export class UnlinkUndoGone extends TaggedError("UnlinkUndoGone") {
 	readonly say = "Undo expired.";
 }
 
-export class UnlinkUndoTooLate extends Data.TaggedError("UnlinkUndoTooLate") {
+export class UnlinkUndoTooLate extends TaggedError("UnlinkUndoTooLate") {
 	readonly say = "Undo expired. The payment stays unlinked.";
 }
 
-export class PriceOfferGone extends Data.TaggedError("PriceOfferGone") {
+export class PriceOfferGone extends TaggedError("PriceOfferGone") {
 	readonly say = "That price change isn't on offer any more.";
 }
 

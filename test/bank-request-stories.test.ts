@@ -1,13 +1,11 @@
-import type * as Duration from "effect/Duration";
-import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vitest";
 import {
 	askBank,
 	askLoginStillBroken,
-	PlaidBank,
 	PlaidRefused,
 } from "../src/plaid/bank-request";
 import type { ConnectionState } from "../src/plaid/item-store";
+import { err, ok, type Result } from "../src/result";
 
 // The bank requests as stories: each row is the state the bank was in, what the person asked, what Plaid answered,
 // and where the bank lands. Plaid here is a stand-in; nothing touches a database.
@@ -22,20 +20,19 @@ async function ask(
 ) {
 	const asked: string[] = [];
 
-	const answer = (what: string) =>
-		Effect.suspend(() => {
-			asked.push(what);
+	const answer = (what: string) => async () => {
+		asked.push(what);
 
-			return plaid === "agrees" ? Effect.void : Effect.fail(new PlaidRefused());
-		});
+		return plaid === "agrees" ? ok(undefined) : err(new PlaidRefused());
+	};
 
-	const landed = await Effect.runPromise(
-		askBank(from, request).pipe(
-			Effect.provideService(PlaidBank, {
-				loginWorks: answer("login"),
-				letGo: answer("let go"),
-			}),
-		),
+	const landed = await askBank(
+		{
+			loginWorks: answer("login"),
+			letGo: answer("let go"),
+		},
+		from,
+		request,
 	);
 
 	return { ...landed, asked };
@@ -114,22 +111,21 @@ describe("a disconnected bank", () => {
 
 /** Asks the login check with a stand-in Plaid whose loginWorks answers as given, and says what Plaid was asked. */
 async function checkLogin(
-	loginWorks: Effect.Effect<void, PlaidRefused>,
-	wait: Duration.Input = "2 seconds",
+	loginWorks: () => Promise<Result<void, PlaidRefused>>,
+	waitMs = 2_000,
 ) {
 	const asked: string[] = [];
 
-	const stillBroken = await Effect.runPromise(
-		askLoginStillBroken(wait).pipe(
-			Effect.provideService(PlaidBank, {
-				loginWorks: Effect.suspend(() => {
-					asked.push("login");
+	const stillBroken = await askLoginStillBroken(
+		{
+			loginWorks: () => {
+				asked.push("login");
 
-					return loginWorks;
-				}),
-				letGo: Effect.void,
-			}),
-		),
+				return loginWorks();
+			},
+			letGo: async () => ok(undefined),
+		},
+		waitMs,
 	);
 
 	return { stillBroken, asked };
@@ -137,21 +133,21 @@ async function checkLogin(
 
 describe("the login check", () => {
 	it("says the login works once Plaid reports no problem", async () => {
-		expect(await checkLogin(Effect.void)).toEqual({
+		expect(await checkLogin(async () => ok(undefined))).toEqual({
 			stillBroken: false,
 			asked: ["login"],
 		});
 	});
 
 	it("says the login is still broken while Plaid reports a problem", async () => {
-		expect(await checkLogin(Effect.fail(new PlaidRefused()))).toEqual({
+		expect(await checkLogin(async () => err(new PlaidRefused()))).toEqual({
 			stillBroken: true,
 			asked: ["login"],
 		});
 	});
 
 	it("says the login is still broken when Plaid does not answer in time", async () => {
-		expect(await checkLogin(Effect.never, "20 millis")).toEqual({
+		expect(await checkLogin(() => new Promise(() => {}), 20)).toEqual({
 			stillBroken: true,
 			asked: ["login"],
 		});

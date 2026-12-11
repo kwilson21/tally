@@ -1,8 +1,5 @@
 import { env } from "cloudflare:workers";
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runWith } from "../src/db/database";
 import {
 	RESORT_CANDIDATE_MAX,
 	type ResortCandidate,
@@ -40,20 +37,16 @@ const T0 = 1_000_000_000_000;
 const HOUR = 3_600_000;
 
 /** An Undo as the route runs it (decision 209): the rule decides and one batch saves. A refusal reads as expired. */
-const undoRun = (
+const undoRun = async (
 	database: D1Database,
 	request: { runId: string; now: number },
 	rule: Pick<typeof undoResort, "decide"> = undoResort,
-) =>
-	runWith(
-		database,
-		decideUndo(rule, request).pipe(
-			Effect.match({
-				onFailure: () => ({ restored: 0, changedSince: 0, expired: true }),
-				onSuccess: (put) => ({ ...put, expired: false }),
-			}),
-		),
-	);
+) => {
+	const outcome = await decideUndo(database, rule, request);
+	return outcome.ok
+		? { ...outcome.value, expired: false }
+		: { restored: 0, changedSince: 0, expired: true };
+};
 
 /** The run a start made. These tests start runs with candidates, so a null here is a broken test, not a result. */
 function runIdOf(started: { runId: string | null }): string {
@@ -1550,10 +1543,11 @@ describe("the Undo's guard (decisions 190 and 209)", () => {
 			.run();
 
 	/** The write the rule decides on these facts. These tests give it an open Undo, so a refusal or none throws. */
-	const decided = (facts: UndoFacts, runId: string) =>
-		Option.getOrThrow(
-			Effect.runSync(undoResort.decide({ runId, now: T0 + 6000 }, facts)),
-		);
+	const decided = (facts: UndoFacts, runId: string) => {
+		const d = undoResort.decide({ runId, now: T0 + 6000 }, facts);
+		if (d.kind !== "write") throw new Error(`Expected write, got ${d.kind}`);
+		return d.save;
+	};
 
 	it.each([
 		["a moved row is filed by hand", ({ a }: { a: number }) => refile(a)],

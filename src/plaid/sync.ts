@@ -1,6 +1,5 @@
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import * as Schema from "effect/Schema";
 import { UNPAID_BILLS_SQL } from "../bills/unpaid";
 import { householdToday } from "../dates";
 import { PLAID_INCOME_CATEGORY, syncedIncomeFlagSql } from "../db/income";
@@ -784,8 +783,13 @@ export async function syncItem(
 				}
 			};
 
-			const isWireText = Schema.is(Schema.String);
-			const isOptionalWireText = Schema.is(Schema.NullishOr(Schema.String));
+			const isWireText = (value: unknown): value is string =>
+				typeof value === "string";
+
+			const isOptionalWireText = (
+				value: unknown,
+			): value is string | null | undefined =>
+				value === null || value === undefined || typeof value === "string";
 
 			const isPlainModifiedTx = (transaction: PlaidTransaction): boolean =>
 				isWireText(transaction.transaction_id) &&

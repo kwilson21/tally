@@ -1,6 +1,4 @@
 import { env } from "cloudflare:workers";
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import { beforeEach, describe, expect, it } from "vitest";
 import { settingsCategories } from "../src/db/categories";
 import {
@@ -14,7 +12,6 @@ import {
 	saveCategories,
 	saveNamedCategory,
 } from "../src/db/category-saves";
-import { Database } from "../src/db/database";
 import { resetDemo } from "../src/demo/reset";
 import {
 	addCategory,
@@ -23,7 +20,7 @@ import {
 	renameCategory,
 	restoreCategory,
 } from "../src/rules/categories";
-import type { Refusal } from "../src/rules/terms";
+import type { Decided, Refusal } from "../src/rules/terms";
 import { MAX_ACTIVE } from "../src/settings/category-form";
 
 // The categories area's guard (decision 190): a save lands only while the list the rule read is still the list, and a
@@ -31,36 +28,27 @@ import { MAX_ACTIVE } from "../src/settings/category-form";
 
 const db = env.DB;
 
-/** Runs a program of the categories area against the test database. */
-const run = <A, E>(program: Effect.Effect<A, E, Database>) =>
-	Effect.runPromise(program.pipe(Effect.provideService(Database, db)));
+const categoryFacts = (database: D1Database) => readCategoryFacts(database);
 
-const categoryFacts = (_db: D1Database) => run(readCategoryFacts);
-
-const decideCategory = <Request, W, E extends Refusal>(
-	rule: Parameters<typeof decideCategoryIn<Request, W, E>>[0],
+const decideCategory = async <Request, W, E extends Refusal>(
+	rule: Parameters<typeof decideCategoryIn<Request, W, E>>[1],
 	request: Request,
 	statements: (db: D1Database, save: W) => D1PreparedStatement[],
-) =>
-	run(
-		decideCategoryIn(rule, request, statements).pipe(
-			Effect.match({
-				onFailure: (refusal) => ({ refused: refusal._tag }),
-				onSuccess: (answer) => answer,
-			}),
-		),
-	);
+) => {
+	const outcome = await decideCategoryIn(db, rule, request, statements);
+	return outcome.ok ? outcome.value : { refused: outcome.error._tag };
+};
 
 /** How a save's batch ended: saved, the guard raised (the list changed), the name was taken, or it failed some other way. */
-const ending = (statements: D1PreparedStatement[]) =>
-	run(
-		saveNamedCategory(statements).pipe(
-			Effect.match({
-				onFailure: (failure) => failure._tag,
-				onSuccess: () => "saved",
-			}),
-		),
-	);
+const ending = async (statements: D1PreparedStatement[]) => {
+	const outcome = await saveNamedCategory(db, statements);
+	return outcome.ok ? "saved" : outcome.error._tag;
+};
+
+const isWrite = <W, E extends Refusal>(decided: Decided<W, E>) =>
+	decided.kind === "write";
+const isNothingToDo = <W, E extends Refusal>(decided: Decided<W, E>) =>
+	decided.kind === "nothingToDo";
 
 const TODAY = "2026-09-22";
 
@@ -312,7 +300,7 @@ describe("a save on a list that changed since the rule read it", () => {
 
 		expect(await ending(statements())).toBe("NameTaken");
 		// A save that sets no name has no such refusal: the same failure there is a defect, and the request fails.
-		await expect(run(saveCategories(statements()))).rejects.toThrow(/UNIQUE/);
+		await expect(saveCategories(db, statements())).rejects.toThrow(/UNIQUE/);
 	});
 
 	it("refuses a rename to a name that differs only in capitals, from the database", async () => {
@@ -397,7 +385,7 @@ describe("archive and restore through the rules", () => {
 
 		const later = await archive(5, "2026-10-01");
 
-		expect("decided" in later && Option.isNone(later.decided)).toBe(true);
+		expect("decided" in later && isNothingToDo(later.decided)).toBe(true);
 		expect((await rows()).find((c) => c.id === 5)).toMatchObject({
 			archived: 1,
 			archivedOn: "2026-09-30",
@@ -417,7 +405,7 @@ describe("decideCategory", () => {
 		);
 
 		if ("refused" in answer) throw new Error(`Refused: ${answer.refused}`);
-		expect(Option.isSome(answer.decided)).toBe(true);
+		expect(isWrite(answer.decided)).toBe(true);
 		expect(answer.facts.categories).toHaveLength(7);
 		expect(Number(answer.saved?.[1]?.meta.last_row_id)).toBe(
 			(await rows()).find((c) => c.name === "Travel")?.id,
@@ -440,7 +428,7 @@ describe("decideCategory", () => {
 		);
 
 		expect(refused).toEqual({ refused: "NameTaken" });
-		expect("decided" in nothing && Option.isNone(nothing.decided)).toBe(true);
+		expect("decided" in nothing && isNothingToDo(nothing.decided)).toBe(true);
 		expect("saved" in nothing && nothing.saved).toBeUndefined();
 		expect(await rows()).toEqual(before);
 	});
@@ -476,7 +464,7 @@ describe("decideCategory", () => {
 		);
 
 		expect(asked).toBe(2);
-		expect("decided" in answer && Option.isSome(answer.decided)).toBe(true);
+		expect("decided" in answer && isWrite(answer.decided)).toBe(true);
 		expect((await activeNames()).slice(0, 3)).toEqual([
 			"Eating Out",
 			"Groceries",
@@ -506,20 +494,16 @@ describe("decideCategory", () => {
 describe("renames, moves and restores through the rules", () => {
 	const MONTH = "2026-09";
 
-	const rename = (id: number, name: string) =>
-		run(
-			decideCategoryIn(
-				renameCategory,
-				{ id, name },
-				renameCategoryStatements,
-				saveNamedCategory,
-			).pipe(
-				Effect.match({
-					onFailure: (refusal) => ({ refused: refusal._tag }),
-					onSuccess: (answer) => answer,
-				}),
-			),
+	const rename = async (id: number, name: string) => {
+		const outcome = await decideCategoryIn(
+			db,
+			renameCategory,
+			{ id, name },
+			renameCategoryStatements,
+			saveNamedCategory,
 		);
+		return outcome.ok ? outcome.value : { refused: outcome.error._tag };
+	};
 
 	it("renames a category and leaves its budget as it was", async () => {
 		const before = (await settingsCategories(db, MONTH)).active[0];
@@ -579,7 +563,7 @@ describe("renames, moves and restores through the rules", () => {
 		);
 
 		for (const answer of [first, last]) {
-			expect("decided" in answer && Option.isNone(answer.decided)).toBe(true);
+			expect("decided" in answer && isNothingToDo(answer.decided)).toBe(true);
 		}
 
 		expect(await rows()).toEqual(before);

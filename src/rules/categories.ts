@@ -3,8 +3,8 @@
 // what to save, or nothing when what was asked is already true, or fails with a named refusal. The date is an input
 // (decision 195), and nothing here parses, reads a clock or touches the database. The save's guard is in
 // src/db/category-saves.ts (decision 190).
-import * as Data from "effect/Data";
 import { NONE_FIT } from "../ai/decide";
+import { TaggedError } from "../result";
 import {
 	COLORS,
 	fullMessage,
@@ -64,26 +64,31 @@ export type MoveCategoryWrite = {
 
 // The refusals: one class each, with the sentence a person reads.
 
-export class CategoryChanged extends Data.TaggedError("CategoryChanged") {
+export class CategoryChanged extends TaggedError("CategoryChanged") {
 	readonly say =
 		"That category was changed somewhere else. Here's the current list.";
 }
 
-export class NameReserved extends Data.TaggedError("NameReserved") {
+export class NameReserved extends TaggedError("NameReserved") {
 	readonly say = "That name is reserved for Tally. Pick another.";
 }
 
-export class NameArchived extends Data.TaggedError("NameArchived") {
+export class NameArchived extends TaggedError("NameArchived") {
 	readonly say = "An archived category has that name. Restore it instead.";
 }
 
-export class NameTaken extends Data.TaggedError("NameTaken") {
+export class NameTaken extends TaggedError("NameTaken") {
 	readonly say = "That name is taken.";
 }
 
-export class ListFull extends Data.TaggedError("ListFull")<{
+export class ListFull extends TaggedError("ListFull") {
 	readonly action: "add" | "restore";
-}> {
+
+	constructor({ action }: { readonly action: "add" | "restore" }) {
+		super();
+		this.action = action;
+	}
+
 	get say() {
 		return fullMessage(this.action);
 	}

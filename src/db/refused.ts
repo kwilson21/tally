@@ -3,23 +3,45 @@
 // refusal asks which kind it is. test/database-refusal.test.ts reads each kind off the real database, so a message SQLite
 // or a migration rewords fails there.
 
-import * as Data from "effect/Data";
+import { TaggedError } from "../result";
 
 /** A trigger stopped the write with its own words: `RAISE(ABORT, '...')` in a migration. */
-export class TriggerRaised extends Data.TaggedError("TriggerRaised")<{
-	words: string;
-}> {}
+export class TriggerRaised extends TaggedError("TriggerRaised") {
+	readonly words: string;
+
+	constructor({ words }: { readonly words: string }) {
+		super(words);
+		this.words = words;
+	}
+}
 
 /** A write tried to leave empty a column that must hold a value. The guards of a save use this on purpose (decision 190). */
-export class NotNullFailed extends Data.TaggedError("NotNullFailed")<{
-	table: string;
-	column: string;
-}> {}
+export class NotNullFailed extends TaggedError("NotNullFailed") {
+	readonly table: string;
+	readonly column: string;
+
+	constructor({
+		table,
+		column,
+	}: {
+		readonly table: string;
+		readonly column: string;
+	}) {
+		super(`${table}.${column}`);
+		this.table = table;
+		this.column = column;
+	}
+}
 
 /** The table isn't there: a database that has not been migrated yet. */
-export class TableMissing extends Data.TaggedError("TableMissing")<{
-	table: string;
-}> {}
+export class TableMissing extends TaggedError("TableMissing") {
+	readonly table: string;
+
+	constructor({ table }: { readonly table: string }) {
+		super(table);
+		this.table = table;
+	}
+}
 
 export type DatabaseRefusal = TriggerRaised | NotNullFailed | TableMissing;
 

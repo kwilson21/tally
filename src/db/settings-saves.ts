@@ -4,8 +4,6 @@
 import { eq, type SQL, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { drizzle } from "drizzle-orm/d1";
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import {
 	type AiSwitchesFacts,
 	type AiSwitchesWrite,
@@ -25,11 +23,11 @@ import {
 	type UndoForgetFacts,
 	type UndoForgetWrite,
 } from "../rules/settings";
+import type { Decided } from "../rules/terms";
 import { tidyName } from "../transactions/tidy-name";
 import { undoLeftMs } from "../undo";
 import { AI_SWITCHES_VERSION, aiSwitchStatements } from "./ai-switches";
 import { changeBankTextRuleStatements } from "./bank-text-rules";
-import { Database, runWith } from "./database";
 import { waitsForRunStatement } from "./first-tally";
 import { decideAndSave, guardedSave } from "./guarded-save";
 import { householdSettingUpsert } from "./household-setting";
@@ -113,28 +111,28 @@ const runBatch = (db: D1Database, batch: SettingBatch) =>
  * Answers with the facts it decided on and what the rule decided (nothing, when what was asked is already true).
  */
 export const decideSetting = <Request, F, W, E, Taken = never>(
+	db: D1Database,
 	settingRule: {
-		decide: (request: Request, facts: F) => Effect.Effect<Option.Option<W>, E>;
+		decide: (
+			request: Request,
+			facts: F,
+		) => Decided<W, E> | Promise<Decided<W, E>>;
 	},
 	request: Request,
 	facts: (db: D1Database) => Promise<F>,
 	statements: (db: D1Database, save: W) => SettingBatch | Promise<SettingBatch>,
 	whenNameTaken?: () => Taken,
 ) =>
-	Effect.gen(function* () {
-		const db = yield* Database;
-
-		return yield* decideAndSave({
-			facts: Effect.promise(() => facts(db)),
-			decide: (read) => settingRule.decide(request, read),
-			save: (write) =>
-				guardedSave(
-					async () => runBatch(db, await statements(db, write)),
-					settingsChangedSinceRead,
-					whenNameTaken,
-				),
-			gaveUp: "A setting kept changing while it was being saved.",
-		});
+	decideAndSave({
+		facts: () => facts(db),
+		decide: (read) => settingRule.decide(request, read),
+		save: (write) =>
+			guardedSave(
+				async () => runBatch(db, await statements(db, write)),
+				settingsChangedSinceRead,
+				whenNameTaken,
+			),
+		gaveUp: "A setting kept changing while it was being saved.",
 	});
 
 /** For a rule that reads nothing stored. */
@@ -384,31 +382,26 @@ const removeLineRule = removeNeverSuggestLine<NeverSuggestRule>();
  * A line's Remove, as the rule decides it, for a caller that wants the line and how many lines went with it: null when
  * the rule had nothing to do.
  */
-export const removeNeverSuggest = (
+export const removeNeverSuggest = async (
 	db: D1Database,
 	clicked: { id: number; merchantKey: string; kind: string },
-): Promise<{ rule: NeverSuggestRule; removedCount: number } | null> =>
-	runWith(
+): Promise<{ rule: NeverSuggestRule; removedCount: number } | null> => {
+	const result = await decideSetting(
 		db,
-		decideSetting(
-			removeLineRule,
-			{ id: clicked.id },
-			(read) => neverSuggestLineFacts(read, clicked),
-			removeNeverSuggestStatements,
-		).pipe(
-			Effect.map(({ decided, saved }) => {
-				const write = Option.getOrNull(decided);
-
-				// The statement that removes the lines is the batch's second, after the guard.
-				return (
-					write && {
-						rule: write.line,
-						removedCount: saved?.[1]?.meta.changes ?? 0,
-					}
-				);
-			}),
-		),
+		removeLineRule,
+		{ id: clicked.id },
+		(read) => neverSuggestLineFacts(read, clicked),
+		removeNeverSuggestStatements,
 	);
+
+	if (!result.ok || result.value.decided.kind !== "write") return null;
+
+	// The statement that removes the lines is the batch's second, after the guard.
+	return {
+		rule: result.value.decided.save.line,
+		removedCount: result.value.saved?.[1]?.meta.changes ?? 0,
+	};
+};
 
 // The learned lines.
 

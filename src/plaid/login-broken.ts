@@ -1,8 +1,6 @@
-import * as Effect from "effect/Effect";
 import {
 	askLoginStillBroken,
-	LOGIN_CHECK_WAIT,
-	PlaidBank,
+	LOGIN_CHECK_WAIT_MS,
 	plaidBankFor,
 } from "./bank-request";
 import type { PlaidEnv } from "./client";
@@ -19,17 +17,13 @@ export async function loginStillBroken(
 	try {
 		if (!env.TOKEN_ENCRYPTION_KEY) return true;
 
-		return await Effect.runPromise(
-			askLoginStillBroken(LOGIN_CHECK_WAIT).pipe(
-				Effect.provideService(
-					PlaidBank,
-					plaidBankFor(
-						env,
-						{ access_token_encrypted: accessTokenEncrypted },
-						{ fetchImpl, loginCheck: true },
-					),
-				),
+		return await askLoginStillBroken(
+			plaidBankFor(
+				env,
+				{ access_token_encrypted: accessTokenEncrypted },
+				{ fetchImpl, loginCheck: true },
 			),
+			LOGIN_CHECK_WAIT_MS,
 		);
 	} catch {
 		// A failed lookup counts as still broken, so the login error is kept when Plaid can't confirm. A repair that

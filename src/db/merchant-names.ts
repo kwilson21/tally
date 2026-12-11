@@ -4,16 +4,17 @@
 
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import * as Effect from "effect/Effect";
-import type * as Option from "effect/Option";
 import { householdToday } from "../dates";
 import type { LineGuard } from "../lookup/line";
+import { err, ok } from "../result";
 import {
+	AlreadyAnswered,
 	answerNameSuggestion,
 	type NameFacts,
 	type NameRequest,
 	type NameWrite,
 } from "../rules/suggestions";
+import type { Decided } from "../rules/terms";
 import {
 	type NameSource,
 	nameSource,
@@ -23,7 +24,6 @@ import {
 import { tidyName } from "../transactions/tidy-name";
 import { KEPT_NAME_LOG_SQL } from "./ai-log";
 import { type AiSwitches, readAiSwitches } from "./ai-switches";
-import { Database, runWith } from "./database";
 import { ChangedSinceRead, decideAndSave } from "./guarded-save";
 import { merchantKeySql, merchantNamesJsonSql } from "./merchant-key";
 import { merchants } from "./schema";
@@ -470,30 +470,26 @@ export const nameStatements = (db: D1Database, save: NameWrite) => [
  * changed since the read, the rule is asked again on the fresh rows (decideAndSave).
  */
 export const decideName = <E>(
+	db: D1Database,
 	nameRule: {
 		decide: (
 			request: NameRequest,
 			facts: NameFacts,
-		) => Effect.Effect<Option.Option<NameWrite>, E>;
+		) => Decided<NameWrite, E> | Promise<Decided<NameWrite, E>>;
 	},
 	request: NameRequest,
 ) =>
-	Effect.gen(function* () {
-		const db = yield* Database;
+	decideAndSave({
+		facts: () => nameFacts(db, request.merchantKey),
+		decide: (facts) => nameRule.decide(request, facts),
+		save: async (write) => {
+			const results = await db.batch(nameStatements(db, write));
 
-		return yield* decideAndSave({
-			facts: Effect.promise(() => nameFacts(db, request.merchantKey)),
-			decide: (facts) => nameRule.decide(request, facts),
-			save: (write) =>
-				Effect.promise(() => db.batch(nameStatements(db, write))).pipe(
-					Effect.filterOrFail(
-						(results) => (results.at(-1)?.meta.changes ?? 0) > 0,
-						() => new ChangedSinceRead(),
-					),
-				),
-			gaveUp:
-				"A merchant's name kept changing while an answer was being saved.",
-		});
+			return (results.at(-1)?.meta.changes ?? 0) > 0
+				? ok(results)
+				: err(new ChangedSinceRead());
+		},
+		gaveUp: "A merchant's name kept changing while an answer was being saved.",
 	});
 
 /**
@@ -504,18 +500,19 @@ export const settleSuggestion = async (
 	db: D1Database,
 	key: string,
 	choice: NameChoice,
-): Promise<boolean> =>
-	runWith(
-		db,
-		decideName(answerNameSuggestion, {
-			merchantKey: key,
-			choice,
-			today: await householdToday(db),
-		}).pipe(
-			Effect.as(true),
-			Effect.catchTag("AlreadyAnswered", () => Effect.succeed(false)),
-		),
-	);
+): Promise<boolean> => {
+	const result = await decideName(db, answerNameSuggestion, {
+		merchantKey: key,
+		choice,
+		today: await householdToday(db),
+	});
+
+	if (result.ok) return true;
+
+	if (result.error instanceof AlreadyAnswered) return false;
+
+	throw result.error;
+};
 
 /**
  * The display names the merchants table has for these raw merchant keys, one query: a key whose row has no display name

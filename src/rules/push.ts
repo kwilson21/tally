@@ -3,8 +3,8 @@
 // time and the person are inputs (decision 195), and nothing here parses, reads a clock or touches the database. The
 // save's guard is in src/db/push-saves.ts (decision 190).
 
-import * as Data from "effect/Data";
 import { MAX_DEVICES_PER_PERSON } from "../push/devices";
+import { TaggedError } from "../result";
 import { rule, term, unless } from "./terms";
 
 export type DeviceRequest = {
@@ -37,13 +37,11 @@ export type DeviceWrite = Omit<DeviceRequest, "restore"> & {
 
 // The refusals: one class each. The sentences are for the rule sheet; the script that posts here reads only the status.
 
-export class NotAMember extends Data.TaggedError("NotAMember") {
+export class NotAMember extends TaggedError("NotAMember") {
 	readonly say = "Only a member of the household can turn on notifications.";
 }
 
-export class DeviceIsSomeoneElses extends Data.TaggedError(
-	"DeviceIsSomeoneElses",
-) {
+export class DeviceIsSomeoneElses extends TaggedError("DeviceIsSomeoneElses") {
 	readonly say = "This device is turned on for someone else.";
 }
 

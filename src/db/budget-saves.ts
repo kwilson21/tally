@@ -1,16 +1,19 @@
 // How the budgets area's rules (src/rules/budgets.ts) read their facts and save what they decide (decision 190). The
 // rule decides in TypeScript; the database only checks that what the rule read has not changed since, and raises an
 // error when it has, so nothing is saved on stale facts.
-import * as Effect from "effect/Effect";
-import type * as Option from "effect/Option";
+import type { Result } from "../result";
 import type {
 	BudgetFacts,
 	BudgetWrite,
 	SavingsGoalWrite,
 } from "../rules/budgets";
+import type { Decided } from "../rules/terms";
 import { type BudgetCategory, budgetCategory } from "./budgets";
-import { Database } from "./database";
-import { ChangedSinceRead, decideAndSave } from "./guarded-save";
+import {
+	type ChangedSinceRead,
+	decideAndSave,
+	guardedSave,
+} from "./guarded-save";
 import { leftEmpty } from "./refused";
 
 /** A category's budget in `month`, as SQL: the latest amount at or before it, or NULL when it has none yet. */
@@ -100,18 +103,11 @@ export function changedSinceRead(error: Error): boolean {
 	return budgetGuardRaised(error) || savingsGuardRaised(error);
 }
 
-/** Runs a budget or savings save. The guard's failure becomes ChangedSinceRead; anything else is a defect. */
-const save = (statement: D1PreparedStatement) =>
-	Effect.tryPromise({
-		try: () => statement.run(),
-		catch: (cause) => cause,
-	}).pipe(
-		Effect.catch((cause) =>
-			cause instanceof Error && changedSinceRead(cause)
-				? Effect.fail(new ChangedSinceRead())
-				: Effect.die(cause),
-		),
-	);
+/** Runs a budget or savings save. The guard's failure becomes ChangedSinceRead; anything else is rethrown. */
+const save = (
+	statement: D1PreparedStatement,
+): Promise<Result<D1Result, ChangedSinceRead>> =>
+	guardedSave(() => statement.run(), changedSinceRead);
 
 const GAVE_UP = "The budget kept changing while it was being saved.";
 
@@ -120,44 +116,38 @@ const GAVE_UP = "The budget kept changing while it was being saved.";
  * `facts` reads what the rule decides from each time it is asked.
  */
 export const decideBudget = <Request, E>(
+	db: D1Database,
 	budgetRule: {
 		decide: (
 			request: Request,
 			facts: BudgetFacts,
-		) => Effect.Effect<Option.Option<BudgetWrite>, E>;
+		) => Decided<BudgetWrite, E> | Promise<Decided<BudgetWrite, E>>;
 	},
 	request: Request,
 	facts: () => Promise<BudgetFacts>,
 ) =>
-	Effect.gen(function* () {
-		const db = yield* Database;
-
-		return yield* decideAndSave({
-			facts: Effect.promise(facts),
-			decide: (read) => budgetRule.decide(request, read),
-			save: (write) => save(budgetSaveStatement(db, write)),
-			gaveUp: GAVE_UP,
-		});
+	decideAndSave({
+		facts,
+		decide: (read) => budgetRule.decide(request, read),
+		save: (write) => save(budgetSaveStatement(db, write)),
+		gaveUp: GAVE_UP,
 	});
 
 /** Asks the savings rule and saves what it decides, asking again on a fresh goal when the guard raises. */
 export const decideSavingsGoal = <Request, E>(
+	db: D1Database,
 	goalRule: {
 		decide: (
 			request: Request,
 			facts: { goalCents: number | null },
-		) => Effect.Effect<Option.Option<SavingsGoalWrite>, E>;
+		) => Decided<SavingsGoalWrite, E> | Promise<Decided<SavingsGoalWrite, E>>;
 	},
 	request: Request,
 	month: string,
 ) =>
-	Effect.gen(function* () {
-		const db = yield* Database;
-
-		return yield* decideAndSave({
-			facts: Effect.promise(() => savingsGoalFacts(db, month)),
-			decide: (read) => goalRule.decide(request, read),
-			save: (write) => save(savingsGoalSaveStatement(db, write)),
-			gaveUp: GAVE_UP,
-		});
+	decideAndSave({
+		facts: () => savingsGoalFacts(db, month),
+		decide: (read) => goalRule.decide(request, read),
+		save: (write) => save(savingsGoalSaveStatement(db, write)),
+		gaveUp: GAVE_UP,
 	});

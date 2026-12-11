@@ -1,8 +1,5 @@
 import { env } from "cloudflare:workers";
-import * as Effect from "effect/Effect";
-import * as Result from "effect/Result";
 import { beforeEach, describe, expect, it } from "vitest";
-import { type Database, runWith } from "../src/db/database";
 import {
 	addPersonStatements,
 	addressFacts,
@@ -17,6 +14,7 @@ import {
 	timeZoneStatements,
 } from "../src/db/settings-saves";
 import { resetDemo } from "../src/demo/reset";
+import type { Result } from "../src/result";
 import {
 	AddressNotFound,
 	addPerson,
@@ -84,11 +82,13 @@ const subscriptionCount = async () =>
 			.first<{ n: number }>()
 	)?.n ?? 0;
 
-/** Runs a decideSetting program and answers its success or its refusal, so a refusal is a value and not a rejection. */
-const attempt = <A, E>(program: Effect.Effect<A, E, Database>) =>
-	runWith(db, program.pipe(Effect.result)).then((result) =>
-		Result.isSuccess(result) ? result.success : result.failure,
-	);
+/** Runs a decideSetting promise and answers its success or its refusal, so a refusal is a value and not a rejection. */
+const attempt = async <A, E>(
+	outcome: Promise<Result<A, E>>,
+): Promise<A | E> => {
+	const result = await outcome;
+	return result.ok ? result.value : result.error;
+};
 
 beforeEach(async () => {
 	await resetDemo(db, TODAY);
@@ -98,6 +98,7 @@ describe("settings saves that write one setting", () => {
 	it("saves the time zone and leaves the other settings alone", async () => {
 		await attempt(
 			decideSetting(
+				db,
 				saveTimeZone,
 				{ zone: "Europe/London" },
 				noFacts,
@@ -109,6 +110,7 @@ describe("settings saves that write one setting", () => {
 
 		await attempt(
 			decideSetting(
+				db,
 				saveTimeZone,
 				{ zone: "America/New_York" },
 				noFacts,
@@ -125,6 +127,7 @@ describe("settings saves that write one setting", () => {
 	])("stores the bank sign-in emails switch for %s as %s", async (on, text) => {
 		await attempt(
 			decideSetting(
+				db,
 				saveBankSignInEmails,
 				{ on },
 				noFacts,
@@ -140,6 +143,7 @@ describe("adding and renaming a person", () => {
 	it("adds a person, and refuses a name the household already has in any capitals", async () => {
 		const added = await attempt(
 			decideSetting(
+				db,
 				addPerson,
 				{ name: "Pat" },
 				noFacts,
@@ -153,6 +157,7 @@ describe("adding and renaming a person", () => {
 
 		const taken = await attempt(
 			decideSetting(
+				db,
 				addPerson,
 				{ name: "PAT" },
 				noFacts,
@@ -175,6 +180,7 @@ describe("adding and renaming a person", () => {
 	it("renames a person to the name given", async () => {
 		await attempt(
 			decideSetting(
+				db,
 				addPerson,
 				{ name: "Robin" },
 				noFacts,
@@ -188,6 +194,7 @@ describe("adding and renaming a person", () => {
 
 		await attempt(
 			decideSetting(
+				db,
 				renamePerson,
 				{ id: id ?? 0, name: "Robyn" },
 				(d) => personFacts(d, id ?? 0),
@@ -202,6 +209,7 @@ describe("adding and renaming a person", () => {
 	it("writes nothing when the person's facts changed since the rule read them", async () => {
 		await attempt(
 			decideSetting(
+				db,
 				addPerson,
 				{ name: "Sam" },
 				noFacts,
@@ -215,6 +223,7 @@ describe("adding and renaming a person", () => {
 		await expect(
 			attempt(
 				decideSetting(
+					db,
 					renamePerson,
 					{ id: id ?? 0, name: "Samantha" },
 					async () => ({ name: "Sam", version: STALE }),
@@ -230,6 +239,7 @@ describe("adding and renaming a person", () => {
 	it("asks again on fresh facts after one stale read, and saves once", async () => {
 		await attempt(
 			decideSetting(
+				db,
 				addPerson,
 				{ name: "Lee" },
 				noFacts,
@@ -242,6 +252,7 @@ describe("adding and renaming a person", () => {
 
 		await attempt(
 			decideSetting(
+				db,
 				renamePerson,
 				{ id: id ?? 0, name: "Leigh" },
 				async (d) => {
@@ -264,6 +275,7 @@ describe("removing a person", () => {
 	it("clears their purchases and removes them", async () => {
 		await attempt(
 			decideSetting(
+				db,
 				addPerson,
 				{ name: "Kit" },
 				noFacts,
@@ -282,6 +294,7 @@ describe("removing a person", () => {
 
 		await attempt(
 			decideSetting(
+				db,
 				removePerson,
 				{ id: id ?? 0, who: "owner@example.com" },
 				(d) => personFacts(d, id ?? 0),
@@ -303,6 +316,7 @@ describe("removing a person", () => {
 	it("writes nothing when the person's facts changed since the rule read them", async () => {
 		await attempt(
 			decideSetting(
+				db,
 				addPerson,
 				{ name: "Jo" },
 				noFacts,
@@ -315,6 +329,7 @@ describe("removing a person", () => {
 		await expect(
 			attempt(
 				decideSetting(
+					db,
 					removePerson,
 					{ id: id ?? 0, who: "owner@example.com" },
 					async () => ({ name: "Jo", version: STALE }),
@@ -334,6 +349,7 @@ describe("removing a sign-in address", () => {
 
 		await attempt(
 			decideSetting(
+				db,
 				removeSignInAddress,
 				{ email: MEMBER, now: Date.UTC(2026, 8, 22, 12) },
 				(d) => addressFacts(d, MEMBER),
@@ -366,6 +382,7 @@ describe("removing a sign-in address", () => {
 
 		await attempt(
 			decideSetting(
+				db,
 				removeSignInAddress,
 				{ email: MEMBER, now: Date.UTC(2026, 8, 22, 12) },
 				(d) => addressFacts(d, MEMBER),
@@ -399,6 +416,7 @@ describe("removing a sign-in address", () => {
 
 		const refused = await attempt(
 			decideSetting(
+				db,
 				removeSignInAddress,
 				{ email: UNKNOWN, now: Date.UTC(2026, 8, 22, 12) },
 				(d) => addressFacts(d, UNKNOWN),
@@ -425,6 +443,7 @@ describe("removing a sign-in address", () => {
 		await expect(
 			attempt(
 				decideSetting(
+					db,
 					removeSignInAddress,
 					{ email: MEMBER, now: Date.UTC(2026, 8, 22, 12) },
 					async () => ({ known: true, version: STALE }),

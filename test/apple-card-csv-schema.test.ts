@@ -1,5 +1,3 @@
-import * as Result from "effect/Result";
-import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vitest";
 import { appleRowCells } from "../src/apple-card/csv";
 
@@ -17,15 +15,15 @@ const GOOD = [
 ];
 
 function decode(cells: readonly string[], line = 2) {
-	return Schema.decodeUnknownResult(appleRowCells(line))(cells);
+	return appleRowCells(line).safeParse(cells);
 }
 
 describe("appleRowCells, the row's schema (#1120)", () => {
 	it("decodes the cells into the typed row, with dates as YYYY-MM-DD and money as cents", () => {
 		const read = decode(GOOD);
 
-		expect(Result.isSuccess(read)).toBe(true);
-		expect(Result.isSuccess(read) && read.success).toEqual({
+		expect(read.success).toBe(true);
+		expect(read.success && read.data).toEqual({
 			transactionDate: "2026-10-03",
 			clearingDate: "2026-10-04",
 			description: "GREENLEAF MARKET",
@@ -47,7 +45,7 @@ describe("appleRowCells, the row's schema (#1120)", () => {
 			"-0.00",
 		]);
 
-		expect(Result.isSuccess(read) && read.success).toEqual({
+		expect(read.success && read.data).toEqual({
 			transactionDate: "2026-10-03",
 			clearingDate: null,
 			description: "PAYMENT",
@@ -56,15 +54,13 @@ describe("appleRowCells, the row's schema (#1120)", () => {
 			type: "Payment",
 			amountCents: 0,
 		});
-		expect(
-			Result.isSuccess(read) && Object.is(read.success.amountCents, -0),
-		).toBe(false);
+		expect(read.success && Object.is(read.data.amountCents, -0)).toBe(false);
 	});
 
 	it("refuses a dollar sign with the amount sentence for its row", () => {
 		const read = decode([...GOOD.slice(0, 6), "$5"], 7);
 
-		expect(Result.isFailure(read) && read.failure.message).toBe(
+		expect(!read.success && read.error.issues[0]?.message).toBe(
 			"Row 7's amount can't be read. Nothing was added.",
 		);
 	});
@@ -72,7 +68,7 @@ describe("appleRowCells, the row's schema (#1120)", () => {
 	it("refuses a bad amount before a bad date", () => {
 		const read = decode(["2/30/2024", "", "D", "M", "C", "Purchase", "x"], 3);
 
-		expect(Result.isFailure(read) && read.failure.message).toBe(
+		expect(!read.success && read.error.issues[0]?.message).toBe(
 			"Row 3's amount can't be read. Nothing was added.",
 		);
 	});
@@ -83,7 +79,7 @@ describe("appleRowCells, the row's schema (#1120)", () => {
 			4,
 		);
 
-		expect(Result.isFailure(read) && read.failure.message).toBe(
+		expect(!read.success && read.error.issues[0]?.message).toBe(
 			"Row 4's date can't be read. Nothing was added.",
 		);
 	});
@@ -94,7 +90,7 @@ describe("appleRowCells, the row's schema (#1120)", () => {
 			5,
 		);
 
-		expect(Result.isFailure(read) && read.failure.message).toBe(
+		expect(!read.success && read.error.issues[0]?.message).toBe(
 			"Row 5 can't be read. Nothing was added.",
 		);
 	});

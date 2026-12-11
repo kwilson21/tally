@@ -1,4 +1,3 @@
-import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vitest";
 import { cleanBankText } from "../src/clean-bank-text";
 import { changeBankTextRule } from "../src/db/bank-text-rules";
@@ -6,7 +5,6 @@ import {
 	createFromSuggestion,
 	saveSuggestion,
 } from "../src/db/category-suggestions";
-import { runWith } from "../src/db/database";
 import { addLikely } from "../src/db/likely-transactions";
 import { addMoreLikeThis } from "../src/db/more-like-this";
 import { newCategoryTarget } from "../src/db/new-category-answer";
@@ -301,15 +299,13 @@ const CASES: Case[] = [
 			const a = await lineRow({ key: K1 });
 			const s = await lineRow({ key: K2 });
 
-			await runWith(
-				db,
-				decideCategoryMaybe(acceptCategoryGuess, {
-					transactionId: a,
-					categoryId: EATING,
-					today: TODAY,
-					who: WHO,
-				}).pipe(Effect.orDie),
-			);
+			const outcome = await decideCategoryMaybe(db, acceptCategoryGuess, {
+				transactionId: a,
+				categoryId: EATING,
+				today: TODAY,
+				who: WHO,
+			});
+			if (!outcome.ok) throw outcome.error;
 
 			return { a, s };
 		},
@@ -322,15 +318,13 @@ const CASES: Case[] = [
 			const a = await lineRow({ key: K1 });
 			const s = await lineRow({ key: K2 });
 
-			await runWith(
-				db,
-				decideCategoryMaybe(chooseCategory, {
-					transactionId: a,
-					categoryId: GROCERIES,
-					today: TODAY,
-					who: WHO,
-				}).pipe(Effect.orDie),
-			);
+			const outcome = await decideCategoryMaybe(db, chooseCategory, {
+				transactionId: a,
+				categoryId: GROCERIES,
+				today: TODAY,
+				who: WHO,
+			});
+			if (!outcome.ok) throw outcome.error;
 
 			return { a, s };
 		},

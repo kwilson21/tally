@@ -1,28 +1,28 @@
-import * as Schema from "effect/Schema";
+import { z } from "zod";
 import { readStoredWith } from "../db/stored-shape";
-import { askPlaid, orThrow, type PlaidEnv, PlaidError } from "./client";
+import { type PlaidEnv, PlaidError, plaidPost } from "./client";
 
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
 const LOWERCASE_SHA256 = /^[0-9a-f]{64}$/;
 
 /** The token's first part (decision 206, #1149): ES256 with a key id, and no `crit`, which would name rules this check does not know. */
-const Header = Schema.Struct({
-	alg: Schema.Literal("ES256"),
-	kid: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
-	crit: Schema.optionalKey(Schema.Never),
+const Header = z.looseObject({
+	alg: z.literal("ES256"),
+	kid: z.string().min(1).max(128),
+	crit: z.never().optional(),
 });
 
 /** The token's second part: when it was issued, and the SHA-256 of the request body it signs, in lower-case hex. */
-const Claims = Schema.Struct({
-	iat: Schema.Finite,
-	request_body_sha256: Schema.String.check(Schema.isPattern(LOWERCASE_SHA256)),
+const Claims = z.looseObject({
+	iat: z.number(),
+	request_body_sha256: z.string().regex(LOWERCASE_SHA256),
 });
 
 /**
  * Plaid's answer to the key fetch. The key is kept as sent: its expiry is read below, and Web Crypto's importKey is the
  * check of the key's own fields.
  */
-const KeyAnswer = Schema.Struct({ key: Schema.optional(Schema.Unknown) });
+const KeyAnswer = z.looseObject({ key: z.unknown().optional() });
 
 type VerificationKey = JsonWebKey & { expired_at?: unknown };
 
@@ -103,11 +103,11 @@ function decode(part: string): Uint8Array {
 	return Uint8Array.from(binary, (character) => character.charCodeAt(0));
 }
 
-/** One base64url part of the token as the Schema's type, or null when its text is not JSON or not shaped like it. */
-function readPart<S extends Schema.Constraint>(
+/** One base64url part of the token as the schema's type, or null when its text is not JSON or not shaped like it. */
+function readPart<S extends z.ZodType>(
 	schema: S,
 	part: string,
-): S["Type"] | null {
+): z.infer<S> | null {
 	return readStoredWith(schema, new TextDecoder().decode(decode(part)));
 }
 
@@ -140,17 +140,18 @@ async function verificationKey(
 
 	const lookup: Promise<KeyLookup> = (async () => {
 		try {
-			const response = await orThrow(
-				askPlaid(
-					env,
-					"/webhook_verification_key/get",
-					{ key_id: kid },
-					KeyAnswer,
-					fetchImpl,
-				),
+			const raw = await plaidPost(
+				env,
+				"/webhook_verification_key/get",
+				{ key_id: kid },
+				fetchImpl,
 			);
 
-			const sent = response.key;
+			const parsed = KeyAnswer.safeParse(raw);
+
+			if (!parsed.success) throw new PlaidError();
+
+			const sent = parsed.data.key;
 
 			if (!sent) throw new Error("Missing Plaid verification key");
 

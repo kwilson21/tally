@@ -1,6 +1,4 @@
 import { env } from "cloudflare:workers";
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
 	budgetFacts,
@@ -11,7 +9,6 @@ import {
 	savingsGoalFacts,
 	savingsGoalSaveStatement,
 } from "../src/db/budget-saves";
-import { Database } from "../src/db/database";
 import { resetDemo } from "../src/demo/reset";
 import { nudgeBudget, saveBudget, saveSavingsGoal } from "../src/rules/budgets";
 
@@ -223,9 +220,6 @@ describe("changedSinceRead", () => {
 });
 
 describe("decideBudget and decideSavingsGoal", () => {
-	const run = <A, E>(program: Effect.Effect<A, E, Database>) =>
-		Effect.runPromise(program.pipe(Effect.provideService(Database, db)));
-
 	/** The facts as a tap reads them: the first read can be made to see an old amount, as a tap that lost a race would. */
 	const reading = (stale?: number) => {
 		let reads = 0;
@@ -256,9 +250,13 @@ describe("decideBudget and decideSavingsGoal", () => {
 	it("saves what the rule decided and hands the answer back", async () => {
 		await seed(71240);
 		const tap = reading();
-		const answer = await run(decideBudget(nudgeBudget, UP, tap.facts));
+		const answer = await decideBudget(db, nudgeBudget, UP, tap.facts);
 
-		expect(Option.getOrUndefined(answer.decided)?.cents).toBe(72000);
+		expect(answer.ok).toBe(true);
+		if (!answer.ok || answer.value.decided.kind !== "write") {
+			throw new Error("expected write decision");
+		}
+		expect(answer.value.decided.save.cents).toBe(72000);
 		expect(tap.reads()).toBe(1);
 		expect((await budgetRows())[0]?.cents).toBe(72000);
 	});
@@ -266,26 +264,38 @@ describe("decideBudget and decideSavingsGoal", () => {
 	it("reads and decides again when the facts changed under it, so a tap that lost a race still counts", async () => {
 		await seed(72000);
 		const tap = reading(71240);
-		const answer = await run(decideBudget(nudgeBudget, UP, tap.facts));
+		const answer = await decideBudget(db, nudgeBudget, UP, tap.facts);
 
-		expect(Option.getOrUndefined(answer.decided)?.cents).toBe(73000);
+		expect(answer.ok).toBe(true);
+		if (!answer.ok || answer.value.decided.kind !== "write") {
+			throw new Error("expected write decision");
+		}
+		expect(answer.value.decided.save.cents).toBe(73000);
 		expect(tap.reads()).toBe(2);
 		expect((await budgetRows())[0]?.cents).toBe(73000);
 	});
 
 	it("saves nothing when there is nothing to do, and reads once", async () => {
-		const answer = await run(
-			decideSavingsGoal(saveSavingsGoal, { cents: 0, month: MONTH }, MONTH),
+		const answer = await decideSavingsGoal(
+			db,
+			saveSavingsGoal,
+			{ cents: 0, month: MONTH },
+			MONTH,
 		);
 
-		expect(Option.isNone(answer.decided)).toBe(true);
-		expect(answer.saved).toBeUndefined();
+		expect(answer.ok).toBe(true);
+		if (!answer.ok) throw new Error("expected ok");
+		expect(answer.value.decided.kind).toBe("nothingToDo");
+		expect(answer.value.saved).toBeUndefined();
 		expect(await goalRows()).toEqual([]);
 	});
 
 	it("saves the savings goal the rule decided", async () => {
-		await run(
-			decideSavingsGoal(saveSavingsGoal, { cents: 20000, month: MONTH }, MONTH),
+		await decideSavingsGoal(
+			db,
+			saveSavingsGoal,
+			{ cents: 20000, month: MONTH },
+			MONTH,
 		);
 		expect(await goalRows()).toEqual([
 			{ month: MONTH, cents: 20000, type: "integer" },
@@ -295,14 +305,8 @@ describe("decideBudget and decideSavingsGoal", () => {
 	it("fails with the rule's refusal and saves nothing", async () => {
 		await db.prepare("UPDATE categories SET archived = 1 WHERE id = 1").run();
 
-		const refused = await run(
-			decideBudget(nudgeBudget, UP, reading().facts).pipe(
-				Effect.match({
-					onFailure: (refusal) => refusal._tag,
-					onSuccess: () => "saved",
-				}),
-			),
-		);
+		const outcome = await decideBudget(db, nudgeBudget, UP, reading().facts);
+		const refused = outcome.ok ? "saved" : outcome.error._tag;
 
 		expect(refused).toBe("CategoryNotOnBudget");
 		expect(await budgetRows()).toEqual([]);
@@ -313,13 +317,11 @@ describe("decideBudget and decideSavingsGoal", () => {
 		let reads = 0;
 
 		await expect(
-			run(
-				decideBudget(nudgeBudget, UP, async () => {
-					reads += 1;
+			decideBudget(db, nudgeBudget, UP, async () => {
+				reads += 1;
 
-					return { category: { archived: false }, budgetCents: 100 };
-				}),
-			),
+				return { category: { archived: false }, budgetCents: 100 };
+			}),
 		).rejects.toThrow(/kept changing/);
 		expect(reads).toBe(3);
 		expect((await budgetRows())[0]?.cents).toBe(72000);
@@ -335,31 +337,27 @@ describe("decideBudget and decideSavingsGoal", () => {
 		let reads = 0;
 
 		try {
+			const refused = await decideBudget(db, nudgeBudget, UP, async () => {
+				reads += 1;
+
+				return { category: { archived: false }, budgetCents: null };
+			});
+			expect(
+				!refused.ok && refused.error._tag === "NoBudgetToAdjust"
+					? "refused"
+					: "saved",
+			).toBe("refused");
+
 			await expect(
-				run(
-					decideBudget(nudgeBudget, UP, async () => {
+				decideBudget(
+					db,
+					saveBudget,
+					{ categoryId: 1, cents: 5000, month: MONTH },
+					async () => {
 						reads += 1;
 
 						return { category: { archived: false }, budgetCents: null };
-					}).pipe(
-						Effect.catchTag("NoBudgetToAdjust", () =>
-							Effect.succeed("refused"),
-						),
-					),
-				),
-			).resolves.toBe("refused");
-
-			await expect(
-				run(
-					decideBudget(
-						saveBudget,
-						{ categoryId: 1, cents: 5000, month: MONTH },
-						async () => {
-							reads += 1;
-
-							return { category: { archived: false }, budgetCents: null };
-						},
-					),
+					},
 				),
 			).rejects.toThrow(/not the guard/);
 		} finally {

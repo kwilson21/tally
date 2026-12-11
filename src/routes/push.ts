@@ -12,18 +12,15 @@
 
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import * as Effect from "effect/Effect";
-import * as Result from "effect/Result";
-import * as Schema from "effect/Schema";
 import { Hono } from "hono";
+import { z } from "zod";
 import { actor } from "../actor";
-import { runWith } from "../db/database";
 import { decideDevice } from "../db/push-saves";
 import { householdMembers } from "../db/schema";
 import { fromBase64Url } from "../push/base64url";
 import { isPushServiceEndpoint } from "../push/endpoint";
 import { vapidKeys } from "../push/keys";
-import { subscribeDevice } from "../rules/push";
+import { NotAMember, subscribeDevice } from "../rules/push";
 
 type App = { Bindings: Env; Variables: { actor: string } };
 
@@ -46,19 +43,10 @@ const P256 = { name: "ECDH", namedCurve: "P-256" } as const;
  * before anything is decoded, so an oversized value costs nothing more than the check. A file, a list or a missing field
  * is not text and fails.
  */
-const SubscriptionFields = Schema.Struct({
-	endpoint: Schema.String.check(
-		Schema.isMinLength(1),
-		Schema.isMaxLength(MAX_ENDPOINT_LENGTH),
-	),
-	p256dh: Schema.String.check(
-		Schema.isMinLength(P256DH_LENGTH),
-		Schema.isMaxLength(P256DH_LENGTH),
-	),
-	auth: Schema.String.check(
-		Schema.isMinLength(AUTH_LENGTH),
-		Schema.isMaxLength(AUTH_LENGTH),
-	),
+const SubscriptionFields = z.object({
+	endpoint: z.string().min(1).max(MAX_ENDPOINT_LENGTH),
+	p256dh: z.string().min(P256DH_LENGTH).max(P256DH_LENGTH),
+	auth: z.string().min(AUTH_LENGTH).max(AUTH_LENGTH),
 });
 
 /** Whether the three fields are a real subscription: a browser's push service, a key on the curve, a 16-byte secret. */
@@ -121,10 +109,10 @@ push.post("/push/subscribe", async (c) => {
 	)
 		return c.body(null, 413);
 	const form = await c.req.parseBody();
-	const fields = Schema.decodeUnknownResult(SubscriptionFields)(form);
+	const fields = SubscriptionFields.safeParse(form);
 
 	// The fields are decoded and checked only once their lengths have passed.
-	if (!Result.isSuccess(fields) || !(await isSubscription(fields.success)))
+	if (!fields.success || !(await isSubscription(fields.data)))
 		return c.body(null, 422);
 	// "1" on a page load's quiet re-post.
 	const restore = form.restore === "1";
@@ -132,22 +120,21 @@ push.post("/push/subscribe", async (c) => {
 	// A device already stored for this person is left as it is. A person removed since the early check gets the answer of
 	// someone who was never a member on a tap. On a page load's re-post every refusal answers 409, the one answer push.js
 	// shows as Off: nothing was stored, whether the device is someone else's or the person was just removed.
-	const status = await runWith(
-		c.env.DB,
-		decideDevice(subscribeDevice, {
-			member,
-			...fields.success,
-			restore,
-			// The time of the request, as SQLite writes it in UTC (decision 195: the rule and the save read no clock).
-			now: new Date().toISOString().slice(0, 19).replace("T", " "),
-		}).pipe(
-			Effect.map((): Answered => 204),
-			Effect.catchTags({
-				NotAMember: () => Effect.succeed<Answered>(restore ? 409 : 404),
-				DeviceIsSomeoneElses: () => Effect.succeed<Answered>(409),
-			}),
-		),
-	);
+	const deviceResult = await decideDevice(c.env.DB, subscribeDevice, {
+		member,
+		...fields.data,
+		restore,
+		// The time of the request, as SQLite writes it in UTC (decision 195: the rule and the save read no clock).
+		now: new Date().toISOString().slice(0, 19).replace("T", " "),
+	});
+
+	const status: Answered = deviceResult.ok
+		? 204
+		: deviceResult.error instanceof NotAMember
+			? restore
+				? 409
+				: 404
+			: 409;
 
 	return c.body(null, status);
 });

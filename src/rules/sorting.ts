@@ -2,9 +2,9 @@
 // the run moved and those rows as they stand now, and decides for each row whether it goes back. The time is an input
 // (decision 195), and nothing here parses, reads a clock or touches the database. The save's guard is in
 // src/db/resort-run.ts (decision 190).
-import * as Data from "effect/Data";
 import type { RunSnapshot } from "../db/resort-run";
 import { TOO_LATE_TO_UNDO } from "../resort-toast";
+import { TaggedError } from "../result";
 import { rule, term, unless } from "./terms";
 
 /** A row a run moved: the category it went to, the purchase it is (its bank id and amount), and what it was before. */
@@ -41,7 +41,7 @@ export type UndoWrite = {
 	expectedVersion: string;
 };
 
-export class UndoExpired extends Data.TaggedError("UndoExpired") {
+export class UndoExpired extends TaggedError("UndoExpired") {
 	readonly say = TOO_LATE_TO_UNDO;
 }
 

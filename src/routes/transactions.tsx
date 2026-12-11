@@ -1,6 +1,5 @@
 import { and, asc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import * as Predicate from "effect/Predicate";
 import { type Context, Hono } from "hono";
 import type { Child } from "hono/jsx";
 import { actor } from "../actor";
@@ -2750,10 +2749,10 @@ transactions.post("/transactions/:id{[0-9]+}/split", async (c) => {
 	if (asked.kind === "refuse") {
 		const { refusal } = asked;
 
-		if (!parsed.ok && Predicate.isTagged(refusal, "SplitPartsNotRead"))
+		if (!parsed.ok && refusal._tag === "SplitPartsNotRead")
 			return sheetAgain(parsed.error);
 
-		if (refundError && Predicate.isTagged(refusal, "RefundAnswersWrong"))
+		if (refundError && refusal._tag === "RefundAnswersWrong")
 			return sheetAgain(refundError);
 
 		return sheetAgain(refusal.say);
@@ -3495,12 +3494,12 @@ async function savePanel(
 	const asked = decided(editTransaction.decide({ read, cashSplit }, null));
 
 	if (asked.kind === "refuse") {
-		if (cashSplit && Predicate.isTagged(asked.refusal, "RefundsExceedAmount"))
+		if (cashSplit && asked.refusal._tag === "RefundsExceedAmount")
 			return showErrors({
 				amount: `Linked refunds add up to ${formatCents(cashSplit.linkedRefundsCents)}, so the amount can't be less than that.`,
 			});
 
-		if (cashSplit && Predicate.isTagged(asked.refusal, "PartsDontAddUp"))
+		if (cashSplit && asked.refusal._tag === "PartsDontAddUp")
 			return partsBroken(cashSplit.amountCents, cashSplit.partsCents);
 
 		return formErrors();

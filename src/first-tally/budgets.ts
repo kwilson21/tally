@@ -2,7 +2,7 @@
 // what the ledger line and the announcements say, and what a form carries so an answer covers only the suggestions the
 // page showed. Every number comes from the family's own bank, through first-page.ts's reading.
 
-import * as Schema from "effect/Schema";
+import { z } from "zod";
 import type {
 	FirstBudgetSuggestion,
 	MonthSpent,
@@ -49,10 +49,8 @@ export function keepShownBudgets(
 }
 
 /** A value a keep-all form drew: an object with an integer id (Number.isInteger, so 1e20 counts, as it always has). */
-const DrawnBudget = Schema.Struct({
-	id: Schema.Unknown.pipe(
-		Schema.refine((id): id is number => Number.isInteger(id)),
-	),
+const DrawnBudget = z.looseObject({
+	id: z.custom<number>((id) => Number.isInteger(id)),
 });
 
 /**

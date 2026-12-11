@@ -3,8 +3,8 @@
 // connection and Disconnect) are the bridged machine in src/machines/bank-request.ts. Each rule here takes a typed
 // request and what is stored, and is written as a list of its parts (`rule`, in ./terms). The time and the person are
 // inputs (decision 195), and nothing here parses, reads a clock, calls Plaid or touches the database.
-import * as Data from "effect/Data";
 import { HOME_SEEN_EVERY_MS } from "../first-tally/home-seen";
+import { TaggedError } from "../result";
 import { rule, term, unless } from "./terms";
 
 // Link a bank. Plaid has already exchanged the token when this is asked; the rule says what Tally stores.
@@ -74,7 +74,7 @@ export type UploadRequest<Row> = {
 };
 
 /** The page shows the edge's own sentences for the file and the balance, both at once. */
-export class UploadRefused extends Data.TaggedError("UploadRefused") {
+export class UploadRefused extends TaggedError("UploadRefused") {
 	readonly say = "Check the file and the balance.";
 }
 

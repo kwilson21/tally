@@ -1,16 +1,14 @@
 // How the feedback rule (src/rules/feedback.ts) reads its fact and saves what it decides (decisions 190 and 206). The rule
 // decides in TypeScript; the database only checks that the sender is still under the hour's limit the rule checked, and
 // raises an error when they are not, so two sends at once cannot both be the tenth.
-import * as Effect from "effect/Effect";
-import type * as Option from "effect/Option";
 import {
 	type FeedbackFacts,
 	type FeedbackRequest,
 	type FeedbackWrite,
 	MAX_HOUSEHOLD_FEEDBACK_AN_HOUR,
 } from "../rules/feedback";
-import { Database } from "./database";
-import { ChangedSinceRead, decideAndSave } from "./guarded-save";
+import type { Decided } from "../rules/terms";
+import { decideAndSave, guardedSave } from "./guarded-save";
 import { leftEmpty } from "./refused";
 
 /** How many messages a sender has stored in the hour before a time, as SQL over those two parameters. */
@@ -88,34 +86,25 @@ export const feedbackChangedSinceRead = leftEmpty("feedback", "message");
  * (decideAndSave). What it saved is the new row's id.
  */
 export const decideFeedback = <E>(
+	db: D1Database,
 	feedbackRule: {
 		decide: (
 			request: FeedbackRequest,
 			facts: FeedbackFacts,
-		) => Effect.Effect<Option.Option<FeedbackWrite>, E>;
+		) => Decided<FeedbackWrite, E> | Promise<Decided<FeedbackWrite, E>>;
 	},
 	request: FeedbackRequest,
 ) =>
-	Effect.gen(function* () {
-		const db = yield* Database;
-
-		return yield* decideAndSave({
-			facts: Effect.promise(() =>
-				feedbackFacts(db, request.sender, request.now),
-			),
-			decide: (facts) => feedbackRule.decide(request, facts),
-			save: (write) =>
-				Effect.tryPromise({
-					try: () => feedbackSaveStatement(db, write).run(),
-					catch: (cause) => cause,
-				}).pipe(
-					Effect.map((result) => Number(result.meta.last_row_id)),
-					Effect.catch((cause) =>
-						cause instanceof Error && feedbackChangedSinceRead(cause)
-							? Effect.fail(new ChangedSinceRead())
-							: Effect.die(cause),
+	decideAndSave({
+		facts: () => feedbackFacts(db, request.sender, request.now),
+		decide: (facts) => feedbackRule.decide(request, facts),
+		save: (write) =>
+			guardedSave(
+				async () =>
+					Number(
+						(await feedbackSaveStatement(db, write).run()).meta.last_row_id,
 					),
-				),
-			gaveUp: "Feedback kept arriving while a message was being saved.",
-		});
+				feedbackChangedSinceRead,
+			),
+		gaveUp: "Feedback kept arriving while a message was being saved.",
 	});

@@ -1,6 +1,5 @@
 import { and, asc, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import * as Predicate from "effect/Predicate";
 import { type Context, Hono } from "hono";
 import type { Child } from "hono/jsx";
 import { addressOf } from "../address";
@@ -1100,7 +1099,7 @@ async function save(c: Context<App>, id?: number) {
 
 	const asked = decided(saveBill.decide(request, facts));
 
-	if (asked.kind === "refuse" && Predicate.isTagged(asked.refusal, "BillGone"))
+	if (asked.kind === "refuse" && asked.refusal._tag === "BillGone")
 		return c.notFound();
 
 	// P45 A: a very large amount, added or edited, is saved only once its own "Yes, $X is right" chip is ticked. The
@@ -1111,19 +1110,18 @@ async function save(c: Context<App>, id?: number) {
 		request.cents !== null && request.cents > BIG_BILL_CENTS
 			? {
 					cents: request.cents,
-					confirmed: !refused.some(Predicate.isTagged("BigAmountNotConfirmed")),
+					confirmed: !refused.some((r) => r._tag === "BigAmountNotConfirmed"),
 				}
 			: undefined;
 
 	// Each refusal's sentence goes under its own field, after the edge's, so the schedule's replaces a field's own error.
 	for (const refusal of refused) {
-		if (Predicate.isTagged(refusal, "BillCategoryGone"))
-			errors.category_id = refusal.say;
-		else if (Predicate.isTagged(refusal, "BillNameTaken"))
+		if (refusal._tag === "BillCategoryGone") errors.category_id = refusal.say;
+		else if (refusal._tag === "BillNameTaken")
 			errors.name = alreadyCalled(nameRepeats(request, facts) ?? values.name);
-		else if (Predicate.isTagged(refusal, "BigAmountNotConfirmed"))
+		else if (refusal._tag === "BigAmountNotConfirmed")
 			errors.amount = `${formatCents(cents)} is a lot for a bill.`;
-		else if (Predicate.isTagged(refusal, "ScheduleHasPayments") && bill) {
+		else if (refusal._tag === "ScheduleHasPayments" && bill) {
 			const [field, what] = scheduleError(bill.frequency, values.frequency);
 
 			errors[field] =
@@ -1286,7 +1284,7 @@ bills.post("/bills/:id/reactivate", async (c) => {
 	);
 
 	if (asked.kind === "refuse")
-		return Predicate.isTagged(asked.refusal, "NameBlank")
+		return asked.refusal._tag === "NameBlank"
 			? page(c, { bill, values, errors: { name: asked.refusal.say } })
 			: c.notFound();
 
@@ -2181,10 +2179,10 @@ bills.post("/bills/:id/link", async (c) => {
 		const refusal = asked.kind === "refuse" ? asked.refusal : null;
 
 		// The month's and the window's sentences name the month, so the page composes them.
-		if (month && Predicate.isTagged(refusal, "MonthAlreadyPaid"))
+		if (month && refusal?._tag === "MonthAlreadyPaid")
 			return refusedWith(`${month.label}'s bill is already paid.`);
 
-		if (month && Predicate.isTagged(refusal, "NotWithinTheWindow"))
+		if (month && refusal?._tag === "NotWithinTheWindow")
 			return refusedWith(
 				`That payment isn't within ${manualWindow} days of ${month.label}'s bill.`,
 			);

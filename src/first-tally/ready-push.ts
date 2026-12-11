@@ -22,7 +22,6 @@
 
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import * as Effect from "effect/Effect";
 import { readFirstTally } from "../db/first-tally";
 import { pushSubscriptions } from "../db/schema";
 import { MAX_DEVICES_PER_PERSON } from "../push/devices";
@@ -237,15 +236,7 @@ export async function runReadyPush(
 		// A person's devices are sent to at the same moment: at most MAX_DEVICES_PER_PERSON, each on its own push service, so
 		// a slow one no longer holds up the others. `sendTo` never throws, so one device's failure never stops the rest.
 
-		const results = await Effect.runPromise(
-			Effect.forEach(
-				devices,
-				(device) => Effect.promise(() => sendTo(device)),
-				{
-					concurrency: "unbounded",
-				},
-			),
-		);
+		const results = await Promise.all(devices.map((device) => sendTo(device)));
 
 		const delivered = results.filter(
 			(result) => result.answer === "sent",

@@ -3,7 +3,7 @@
 // ./terms). The person is an input (decision 195), and nothing here parses, reads a clock or touches the database.
 // A store's charges have no cap, so the saves' SQL files them (decision 209); the rules decide the command's answer.
 // The saves are in src/transactions/organize.ts (decision 190).
-import * as Data from "effect/Data";
+import { TaggedError } from "../result";
 import { COLORS, nameKey } from "../settings/category-form";
 import { nameSource } from "../transactions/name-suggestions";
 import {
@@ -56,11 +56,11 @@ export type FileGroupWrite = {
 	expectedVersion: string;
 };
 
-export class GroupAlreadyFiled extends Data.TaggedError("GroupAlreadyFiled") {
+export class GroupAlreadyFiled extends TaggedError("GroupAlreadyFiled") {
 	readonly say = "That merchant already has a category.";
 }
 
-export class CategoryNotListed extends Data.TaggedError("CategoryNotListed") {
+export class CategoryNotListed extends TaggedError("CategoryNotListed") {
 	readonly say = "Pick a category from the list.";
 }
 

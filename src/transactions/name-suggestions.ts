@@ -1,7 +1,7 @@
 // A merchant's suggested names (spec §5, §7, decision 64). They are rows of `merchant_suggested_names`, up to three
 // per merchant, and read here as the JSON text merchantNamesJsonSql gives. They show only while `suggestion_status` is
 // `pending`: nothing is renamed until a person chooses, and a name a person chose, or turned down, is never suggested again.
-import * as Schema from "effect/Schema";
+import { z } from "zod";
 import { readStoredWith } from "../db/stored-shape";
 import { MERCHANT_SUGGESTION_WAITING } from "../machines/merchant-suggestion";
 import { tidyName } from "./tidy-name";
@@ -15,7 +15,7 @@ export const MAX_SUGGESTED_NAMES = 3;
 export function parseSuggestedNames(
 	stored: string | null | undefined,
 ): string[] {
-	const rows = readStoredWith(Schema.Array(Schema.Unknown), stored ?? "[]");
+	const rows = readStoredWith(z.array(z.unknown()), stored ?? "[]");
 
 	if (!rows) return [];
 	const named: [number, string][] = [];
@@ -33,11 +33,12 @@ export function parseSuggestedNames(
 
 // True for one stored `[position, name]` pair: an array whose first item is a number and second a string. Items past
 // the second are allowed, as they always were.
-const isNamedRow = Schema.is(
-	Schema.TupleWithRest(Schema.Tuple([Schema.Number, Schema.String]), [
-		Schema.Unknown,
-	]),
-);
+const NamedRow = z
+	.tuple([z.custom<number>((v) => typeof v === "number"), z.string()])
+	.rest(z.unknown());
+
+const isNamedRow = (value: unknown): value is [number, string, ...unknown[]] =>
+	NamedRow.safeParse(value).success;
 
 /**
  * The names to store for one merchant (the write rule of merchant_suggested_names): each trimmed, blank ones dropped, the

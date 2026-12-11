@@ -1,6 +1,6 @@
-import * as Result from "effect/Result";
-import * as Schema from "effect/Schema";
+import type { z } from "zod";
 import type { Json } from "../json";
+
 // Checks for JSON that was stored as text and is read back as a type. A cast (`JSON.parse(text) as Run`) claims the
 // shape without looking; these look, so a stored value of the wrong shape fails where it is read and not later, as a
 // property of undefined somewhere else. The checks name what the code reads and ignore keys it does not, because SQL
@@ -70,35 +70,37 @@ export function readStored<T>(text: string, guard: Guard<T>): T | null {
 }
 
 /**
- * The stored text as the Schema's type, or null when it is not JSON or is not shaped like it: the Schema read beside the
- * guards above (decision 206). It checks the shape and gives the value as stored, so a key the Schema does not name stays
- * on it, as with readStored. Its answers match readStored's for the guard of the same shape (test/stored-json-read.test.ts).
- * resort-run.ts reads through it (#1150); the guards above are now used only by their own tests.
+ * The stored text as the Zod schema's type, or null when it is not JSON or is not shaped like it (decision 206).
+ * It checks the shape and gives the value as stored, so a key the schema does not name stays on it, as with readStored.
+ * Its answers match readStored's for the guard of the same shape (test/stored-json-read.test.ts).
  */
-export function readStoredWith<S extends Schema.Constraint>(
+export function readStoredWith<S extends z.ZodType>(
 	schema: S,
 	text: string,
-): S["Type"] | null {
-	const read = Schema.decodeUnknownResult(
-		Schema.fromJsonString(Schema.Unknown),
-	)(text);
+): z.infer<S> | null {
+	let value: unknown;
 
-	if (!Result.isSuccess(read)) return null;
+	try {
+		value = JSON.parse(text);
+	} catch {
+		return null;
+	}
 
-	return Schema.is(schema)(read.success) ? read.success : null;
+	// Returning the parsed value preserves extra unknown keys (and own `__proto__` keys) just as stored.
+	return schema.safeParse(value).success ? (value as z.infer<S>) : null;
 }
 
 /**
- * The stored text as the Schema's type, given as stored. JSON.parse runs first, so text that is not JSON throws the
- * SyntaxError it always threw; the parsed value is then checked with `Schema.is`, and a value of the wrong shape is null.
+ * The stored text as the Zod schema's type, given as stored. JSON.parse runs first, so text that is not JSON throws the
+ * SyntaxError it always threw; the parsed value is then checked with `safeParse`, and a value of the wrong shape is null.
  * Unlike readStoredWith, the two failures are told apart, so a read that must refuse bad data can throw on one and
- * not the other (#1120). Decoding would strip the keys the Schema does not name, so the value is returned as parsed.
+ * not the other (#1120). Returning the parsed value preserves extra unknown keys as stored.
  */
-export function parseStoredWith<S extends Schema.Constraint>(
+export function parseStoredWith<S extends z.ZodType>(
 	schema: S,
 	text: string,
-): S["Type"] | null {
+): z.infer<S> | null {
 	const value: unknown = JSON.parse(text);
 
-	return Schema.is(schema)(value) ? value : null;
+	return schema.safeParse(value).success ? (value as z.infer<S>) : null;
 }

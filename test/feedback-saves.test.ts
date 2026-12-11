@@ -1,8 +1,5 @@
 import { env } from "cloudflare:workers";
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import { beforeEach, describe, expect, it } from "vitest";
-import { Database } from "../src/db/database";
 import {
 	decideFeedback,
 	feedbackChangedSinceRead,
@@ -116,29 +113,26 @@ describe("the save", () => {
 });
 
 describe("decideFeedback", () => {
-	const run = <A, E>(program: Effect.Effect<A, E, Database>) =>
-		Effect.runPromise(program.pipe(Effect.provideService(Database, db)));
-
 	it("stores what the rule decided and answers with the new row's id", async () => {
-		const { decided, saved } = await run(decideFeedback(sendFeedback, request));
+		const outcome = await decideFeedback(db, sendFeedback, request);
+		expect(outcome.ok).toBe(true);
+		if (!outcome.ok) throw new Error("expected ok");
+		const { decided, saved } = outcome.value;
 
 		const row = await db
 			.prepare("SELECT id FROM feedback")
 			.first<{ id: number }>();
 
-		expect(Option.isSome(decided)).toBe(true);
+		expect(decided.kind).toBe("write");
 		expect(saved).toBe(row?.id);
 	});
 
 	it("fails with the rule's refusal and stores nothing", async () => {
-		const refused = await run(
-			decideFeedback(sendFeedback, { ...request, reviewed: false }).pipe(
-				Effect.match({
-					onFailure: (refusal) => refusal._tag,
-					onSuccess: () => "saved",
-				}),
-			),
-		);
+		const outcome = await decideFeedback(db, sendFeedback, {
+			...request,
+			reviewed: false,
+		});
+		const refused = outcome.ok ? "saved" : outcome.error._tag;
 
 		expect(refused).toBe("NotReviewed");
 		expect(await stored()).toEqual([]);
@@ -148,14 +142,8 @@ describe("decideFeedback", () => {
 		for (let i = 0; i < 20; i++)
 			await store("2026-11-12 14:30:00", `sender-${i}`);
 
-		const refused = await run(
-			decideFeedback(sendFeedback, request).pipe(
-				Effect.match({
-					onFailure: (refusal) => refusal._tag,
-					onSuccess: () => "saved",
-				}),
-			),
-		);
+		const outcome = await decideFeedback(db, sendFeedback, request);
+		const refused = outcome.ok ? "saved" : outcome.error._tag;
 
 		expect(refused).toBe("TooManyThisHour");
 		expect(await stored()).toEqual([]);
@@ -165,26 +153,21 @@ describe("decideFeedback", () => {
 		for (let i = 0; i < 10; i++) await store("2026-11-12 14:30:00");
 		let asked = 0;
 
-		const late = await run(
-			decideFeedback(
-				{
-					decide: (r, facts) => {
-						asked++;
+		const outcome = await decideFeedback(
+			db,
+			{
+				decide: (r, facts) => {
+					asked++;
 
-						// The first read is one message behind: another send landed just after it.
-						return sendFeedback.decide(r, {
-							sentThisHour: asked === 1 ? 9 : facts.sentThisHour,
-						});
-					},
+					// The first read is one message behind: another send landed just after it.
+					return sendFeedback.decide(r, {
+						sentThisHour: asked === 1 ? 9 : facts.sentThisHour,
+					});
 				},
-				request,
-			).pipe(
-				Effect.match({
-					onFailure: (refusal) => refusal._tag,
-					onSuccess: () => "saved",
-				}),
-			),
+			},
+			request,
 		);
+		const late = outcome.ok ? "saved" : outcome.error._tag;
 
 		expect(asked).toBe(2);
 		expect(late).toBe("TooManyThisHour");

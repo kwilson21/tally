@@ -1,6 +1,5 @@
 import { and, asc, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import * as Effect from "effect/Effect";
 import { plaidItems } from "../db/schema";
 import { enabled } from "../routes/plaid";
 import { afterSync } from "./after-sync";
@@ -185,11 +184,7 @@ export async function syncAllItems(
 
 	// The banks sync side by side, a few at once (SYNC_BANKS_AT_ONCE): each claims itself and holds its own lease, so
 	// they share nothing but this run's totals, which are added up in bank order once every bank has answered.
-	const outcomes = await Effect.runPromise(
-		Effect.forEach(items, (item) => Effect.promise(() => syncBank(item)), {
-			concurrency: SYNC_BANKS_AT_ONCE,
-		}),
-	);
+	const outcomes = await mapLimit(items, SYNC_BANKS_AT_ONCE, syncBank);
 
 	for (const outcome of outcomes) count(result, outcome);
 
@@ -208,6 +203,27 @@ export async function syncAllItems(
 	logResult(result);
 
 	return result;
+}
+
+async function mapLimit<T, R>(
+	items: readonly T[],
+	limit: number,
+	fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+	const results = new Array<R>(items.length);
+	const entry = items.entries();
+
+	async function worker() {
+		for (const [index, item] of entry) {
+			results[index] = await fn(item);
+		}
+	}
+
+	await Promise.all(
+		Array.from({ length: Math.min(limit, items.length) }, () => worker()),
+	);
+
+	return results;
 }
 
 function logResult(result: SyncAllResult) {

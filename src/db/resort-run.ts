@@ -14,16 +14,15 @@
 
 import { and, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
+import { z } from "zod";
 import { JEV_THRESHOLD } from "../ai/categorize";
 import { BASIS_POINTS, confidenceBasisPoints } from "../ai/confidence";
+import { ok, type Result } from "../result";
 import type { UndoFacts, UndoWrite } from "../rules/sorting";
+import type { Decided } from "../rules/terms";
 import { UNDO_MS } from "../undo";
 import { COUNTED_JOINS } from "./counted-month";
-import { Database } from "./database";
-import { ChangedSinceRead, decideAndSave } from "./guarded-save";
+import { decideAndSave, guardedSave } from "./guarded-save";
 import { WAITING } from "./more-like-this";
 import { leftEmpty } from "./refused";
 import {
@@ -106,73 +105,77 @@ export type MovedRecord = {
 	needAnswer: number;
 };
 
-// What the stored text is checked against when it is read, with Effect Schema (decision 206, #1150). Each Schema names what the
+// What the stored text is checked against when it is read, with Zod (decision 206, #1150). Each schema names what the
 // code reads and lets other keys be (SQL writers add keys with `json_set`); lists and the row map are mutable, as the types say.
-const RunSnapshotSchema = Schema.Struct({
-	id: Schema.Finite,
-	category_id: Schema.NullOr(Schema.Finite),
-	category_source: Schema.NullOr(Schema.String),
-	category_confidence: Schema.NullOr(Schema.Finite),
-	jev_category_id: Schema.NullOr(Schema.Finite),
-	jev_none_fit: Schema.Finite,
-	jev_mixed: Schema.NullOr(Schema.Finite),
-	jev_also_category_id: Schema.NullOr(Schema.Finite),
-	jev_failed_at: Schema.NullOr(Schema.String),
-	jev_attempts: Schema.optionalKey(Schema.Finite),
-	plaid_transaction_id: Schema.NullOr(Schema.String),
-	amount_cents: Schema.Finite,
+const RunSnapshotSchema = z.looseObject({
+	id: z.number(),
+	category_id: z.number().nullable(),
+	category_source: z.string().nullable(),
+	category_confidence: z.number().nullable(),
+	jev_category_id: z.number().nullable(),
+	jev_none_fit: z.number(),
+	jev_mixed: z.number().nullable(),
+	jev_also_category_id: z.number().nullable(),
+	jev_failed_at: z.string().nullable(),
+	jev_attempts: z.number().optional(),
+	plaid_transaction_id: z.string().nullable(),
+	amount_cents: z.number(),
 });
 
-const ResortRunSchema = Schema.Struct({
-	id: Schema.String,
-	total: Schema.Finite,
-	done: Schema.Finite,
-	status: Schema.Literals(["running", "done"]),
-	instances: Schema.Finite,
-	ids: Schema.mutable(Schema.Array(Schema.Finite)),
-	snapshots: Schema.mutable(Schema.Array(RunSnapshotSchema)),
-	categoryId: Schema.Finite,
-	categoryName: Schema.String,
-	categories: Schema.mutable(
-		Schema.Array(Schema.Struct({ id: Schema.Finite, name: Schema.String })),
-	),
-	categoryByRow: Schema.Record(Schema.String, Schema.Finite),
-	finishedKeys: Schema.mutable(Schema.Array(Schema.String)),
-	keptCleared: Schema.optionalKey(Schema.mutable(Schema.Array(Schema.Finite))),
-	startedAt: Schema.Finite,
-	toasted: Schema.Boolean,
-	finishToken: Schema.optionalKey(Schema.String),
+const CategoryByRowSchema = z
+	.unknown()
+	.refine((raw) => {
+		if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+			return true;
+		const proto = Object.getOwnPropertyDescriptor(raw, "__proto__");
+		return proto === undefined || z.number().safeParse(proto.value).success;
+	})
+	.pipe(z.record(z.string(), z.number()));
+
+const ResortRunSchema = z.looseObject({
+	id: z.string(),
+	total: z.number(),
+	done: z.number(),
+	status: z.enum(["running", "done"]),
+	instances: z.number(),
+	ids: z.array(z.number()),
+	snapshots: z.array(RunSnapshotSchema),
+	categoryId: z.number(),
+	categoryName: z.string(),
+	categories: z.array(z.looseObject({ id: z.number(), name: z.string() })),
+	categoryByRow: CategoryByRowSchema,
+	finishedKeys: z.array(z.string()),
+	keptCleared: z.array(z.number()).optional(),
+	startedAt: z.number(),
+	toasted: z.boolean(),
+	finishToken: z.string().optional(),
 });
 
-const MovedRecordSchema = Schema.Struct({
-	runId: Schema.String,
-	categoryId: Schema.Finite,
-	categoryName: Schema.String,
-	categories: Schema.mutable(Schema.Array(Schema.String)),
-	byCategory: Schema.mutable(
-		Schema.Array(
-			Schema.Struct({
-				id: Schema.Finite,
-				name: Schema.String,
-				count: Schema.Finite,
-			}),
-		),
+const MovedRecordSchema = z.looseObject({
+	runId: z.string(),
+	categoryId: z.number(),
+	categoryName: z.string(),
+	categories: z.array(z.string()),
+	byCategory: z.array(
+		z.looseObject({
+			id: z.number(),
+			name: z.string(),
+			count: z.number(),
+		}),
 	),
-	claimedAt: Schema.NullOr(Schema.Finite),
-	until: Schema.NullOr(Schema.Finite),
-	finalizedAt: Schema.Finite,
-	rows: Schema.mutable(
-		Schema.Array(
-			Schema.Struct({
-				id: Schema.Finite,
-				categoryId: Schema.Finite,
-				plaid_transaction_id: Schema.NullOr(Schema.String),
-				amount_cents: Schema.Finite,
-				snapshot: RunSnapshotSchema,
-			}),
-		),
+	claimedAt: z.number().nullable(),
+	until: z.number().nullable(),
+	finalizedAt: z.number(),
+	rows: z.array(
+		z.looseObject({
+			id: z.number(),
+			categoryId: z.number(),
+			plaid_transaction_id: z.string().nullable(),
+			amount_cents: z.number(),
+			snapshot: RunSnapshotSchema,
+		}),
 	),
-	needAnswer: Schema.Finite,
+	needAnswer: z.number(),
 });
 
 /**
@@ -180,10 +183,10 @@ const MovedRecordSchema = Schema.Struct({
  * logged (never the record's text). Both records are temporary state that gates a feature, so one that cannot be read
  * must not hold the re-sort for good: the next start replaces a run, and a moved record is just not there to show or undo.
  */
-function usable<S extends Schema.Constraint>(
+function usable<S extends z.ZodType>(
 	text: string,
 	schema: S,
-): S["Type"] | null {
+): z.infer<S> | null {
 	const record = readStoredWith(schema, text);
 
 	if (record === null)
@@ -1008,55 +1011,49 @@ export const undoChangedSinceRead = leftEmpty("household_settings", "value");
  * since and stayed. When the rule refuses because no Undo is open, an expired record is removed before the refusal is
  * passed on, so a record whose ten seconds have passed does not wait for the sweep.
  */
-export const decideUndo = <E>(
+export const decideUndo = async <E>(
+	db: D1Database,
 	undoRule: {
 		decide: (
 			request: { runId: string; now: number },
 			facts: UndoFacts,
-		) => Effect.Effect<Option.Option<UndoWrite>, E>;
+		) => Decided<UndoWrite, E> | Promise<Decided<UndoWrite, E>>;
 	},
 	request: { runId: string; now: number },
-) =>
-	Effect.gen(function* () {
-		const db = yield* Database;
-
-		const { decided } = yield* decideAndSave({
-			facts: Effect.promise(() => undoFacts(db, request.runId)),
-			decide: (facts) => undoRule.decide(request, facts),
-			save: (write) =>
-				Effect.tryPromise({
-					try: () => db.batch(undoSaveStatements(db, write)),
-					catch: (cause) => cause,
-				}).pipe(
-					Effect.catch((cause) =>
-						cause instanceof Error && undoChangedSinceRead(cause)
-							? Effect.fail(new ChangedSinceRead())
-							: Effect.die(cause),
-					),
-				),
-			gaveUp:
-				"The re-checked rows kept changing while an Undo was being saved.",
-		}).pipe(
-			Effect.tapError(() =>
-				Effect.promise(() =>
-					drizzle(db)
-						.delete(householdSettings)
-						.where(
-							and(
-								eq(householdSettings.key, movedKey(request.runId)),
-								sql`json_valid(${householdSettings.value})`,
-								sql`json_extract(${householdSettings.value}, '$.until') < ${request.now}`,
-							),
-						)
-						.run(),
-				),
+): Promise<Result<{ restored: number; changedSince: number }, E>> => {
+	const result = await decideAndSave({
+		facts: () => undoFacts(db, request.runId),
+		decide: (facts) => undoRule.decide(request, facts),
+		save: (write) =>
+			guardedSave(
+				() => db.batch(undoSaveStatements(db, write)),
+				undoChangedSinceRead,
 			),
-		);
-
-		const write = Option.getOrUndefined(decided);
-
-		return {
-			restored: write?.restore.length ?? 0,
-			changedSince: write?.changedSince ?? 0,
-		};
+		gaveUp: "The re-checked rows kept changing while an Undo was being saved.",
 	});
+
+	if (!result.ok) {
+		await drizzle(db)
+			.delete(householdSettings)
+			.where(
+				and(
+					eq(householdSettings.key, movedKey(request.runId)),
+					sql`json_valid(${householdSettings.value})`,
+					sql`json_extract(${householdSettings.value}, '$.until') < ${request.now}`,
+				),
+			)
+			.run();
+
+		return result;
+	}
+
+	const write =
+		result.value.decided.kind === "write"
+			? result.value.decided.save
+			: undefined;
+
+	return ok({
+		restored: write?.restore.length ?? 0,
+		changedSince: write?.changedSince ?? 0,
+	});
+};
