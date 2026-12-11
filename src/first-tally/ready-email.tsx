@@ -12,16 +12,17 @@
 // change the key. After that the address stays reached and nothing more is sent (decisions 146, 147 and 224). It is drawn like
 // the bank sign-in email (src/reconnect/email.tsx).
 
-import { and, count, eq, isNotNull, isNull } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/d1";
 import { z } from "zod";
 import {
 	anyQuestionAnswered,
+	countLivePlaidTransactions,
 	type FirstTally,
 	QUESTION_STROKES,
 	readFirstTally,
+	readHeldReadyEmailText,
+	runFirstTallyJsonUpdate,
+	upgradeLegacyHeldTries,
 } from "../db/first-tally";
-import { accounts, plaidItems, transactions } from "../db/schema";
 import { READY_LEASE_MINUTES } from "../machines/ready-claim";
 import {
 	type DeliveryEnv,
@@ -148,10 +149,6 @@ export const RECOVER_SQL = `UPDATE household_settings
 		AND json_type(household_settings.value, '$.heldReadyEmail."' || ?1 || '"') IS NOT NULL
 		AND datetime(json_extract(household_settings.value, '$.readyClaimedAt."' || ?1 || '"')) <= datetime('now', '-${READY_LEASE_MINUTES * 60} seconds')`;
 
-// The kept tries (heldReadyEmail), read whole: the minute run picks one address's out of them.
-// Stays raw: json_extract on the record (decision 179).
-const HELD_SQL = `SELECT json_extract(value, '$.heldReadyEmail') AS held FROM household_settings WHERE key = 'first_tally'`;
-
 // Turns one legacy kept try into the whole email its line builds, with its own time. ?1 is the address's hash and ?2 the kept
 // try as JSON ({"mail", "at"}). Only an entry that is still a line when the write lands changes, so a release that replaced
 // it meanwhile is never overwritten, and the other paths of the record are left as they are.
@@ -237,12 +234,14 @@ async function upgradeLegacyTries(
 	const tries = legacyTriesOf(record);
 
 	if (tries.length === 0) return;
-	await db.batch(
-		tries.map(([hash, { line, at }]) =>
-			db
-				.prepare(UPGRADE_LEGACY_SQL)
-				.bind(hash, JSON.stringify({ mail: renderReadyEmail(line), at })),
-		),
+
+	await upgradeLegacyHeldTries(
+		db,
+		UPGRADE_LEGACY_SQL,
+		tries.map(([hash, { line, at }]) => ({
+			hash,
+			payloadJson: JSON.stringify({ mail: renderReadyEmail(line), at }),
+		})),
 	);
 }
 
@@ -301,9 +300,9 @@ async function keptTryOf(
 	db: D1Database,
 	address: string,
 ): Promise<KeptTry | null> {
-	const row = await db.prepare(HELD_SQL).first<{ held: string | null }>();
+	const held = await readHeldReadyEmailText(db);
 
-	return keptTryFrom(row?.held ?? null, await addressHashOf(address));
+	return keptTryFrom(held, await addressHashOf(address));
 }
 
 /**
@@ -460,20 +459,7 @@ export async function openRead(
 		return null;
 
 	// The transactions the connected banks sent: Plaid's own. A split part or a manual entry has no Plaid id, so it is left out.
-	const counted = await drizzle(db)
-		.select({ total: count() })
-		.from(transactions)
-		.innerJoin(accounts, eq(accounts.id, transactions.accountId))
-		.innerJoin(plaidItems, eq(plaidItems.id, accounts.plaidItemId))
-		.where(
-			and(
-				isNull(plaidItems.disconnectedAt),
-				isNotNull(transactions.plaidTransactionId),
-			),
-		)
-		.get();
-
-	const total = counted?.total ?? 0;
+	const total = await countLivePlaidTransactions(db);
 
 	return readLine(banks, total);
 }
@@ -517,7 +503,7 @@ async function sendKept(
 
 	if (keptTooOld(kept, Date.now())) {
 		// Resend keeps the key for a day, so a later try could be a new send: nothing more is sent. The address stays reached.
-		await env.DB.prepare(DROP_HELD_SQL).bind(hash).run();
+		await runFirstTallyJsonUpdate(env.DB, DROP_HELD_SQL, hash);
 		counts.failed += 1;
 		counts.kinds.add(HELD_OVER_A_DAY);
 
@@ -537,7 +523,7 @@ async function sendKept(
 
 	if (outcome.delivered) {
 		counts.sent += 1;
-		await env.DB.prepare(DROP_HELD_SQL).bind(hash).run();
+		await runFirstTallyJsonUpdate(env.DB, DROP_HELD_SQL, hash);
 
 		return;
 	}
@@ -554,7 +540,14 @@ async function sendKept(
 
 	const failed = JSON.stringify(nextFailureState(previousFailures, Date.now()));
 
-	await env.DB.prepare(RELEASE_SQL).bind(recipient, hash, keep, failed).run();
+	await runFirstTallyJsonUpdate(
+		env.DB,
+		RELEASE_SQL,
+		recipient,
+		hash,
+		keep,
+		failed,
+	);
 }
 
 /**
@@ -570,15 +563,20 @@ async function recoverCutOff(
 	previousFailures: number,
 ): Promise<boolean> {
 	const { env, counts } = sending;
-	const won = await env.DB.prepare(RECOVER_SQL).bind(hash, recipient).run();
+	const won = await runFirstTallyJsonUpdate(
+		env.DB,
+		RECOVER_SQL,
+		hash,
+		recipient,
+	);
 
-	if (!won.meta.changes) return false;
+	if (!won) return false;
 	counts.claimed += 1;
 
 	const kept = await keptTryOf(env.DB, recipient);
 
 	if (kept === null) {
-		await env.DB.prepare(DROP_HELD_SQL).bind(hash).run();
+		await runFirstTallyJsonUpdate(env.DB, DROP_HELD_SQL, hash);
 		counts.failed += 1;
 		counts.kinds.add(HELD_OVER_A_DAY);
 
@@ -662,23 +660,23 @@ export async function runReadyEmail(
 		// The email is built before the claim, so the claim stores the words it will send, with the time of the claim.
 		const built = renderReadyEmail(read);
 
-		const claim = await env.DB.prepare(CLAIM_SQL)
-			.bind(
-				recipient,
-				hash,
-				JSON.stringify({
-					mail: built,
-					at: isoSecond(Date.now()),
-					tried: false,
-				}),
-			)
-			.run();
+		const claimed = await runFirstTallyJsonUpdate(
+			env.DB,
+			CLAIM_SQL,
+			recipient,
+			hash,
+			JSON.stringify({
+				mail: built,
+				at: isoSecond(Date.now()),
+				tried: false,
+			}),
+		);
 
 		// No row changed: the address was reached already (an earlier run, or one still going), it is no longer a member, its
 		// person is still on a first-week page, or their readyPushedAt stamp is under EMAIL_AFTER_PUSH_MS old (a push in flight, one
 		// that reached a device, or a claim whose stamp could not be removed). Each is skipped.
 		// A question answered after the read above is caught by the next address's read.
-		if (!claim.meta.changes) continue;
+		if (!claimed) continue;
 		counts.claimed += 1;
 
 		// The stored try after the claim: this address's kept try if one was kept before, else the email this claim stored. A stored

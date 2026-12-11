@@ -7,8 +7,6 @@
 // Rules: a group saves only while it holds the sorting turn; a Jev call is never made twice; no clock or
 // randomness is read outside a step (the Workflow's loop itself reads none).
 
-import { asc, count, eq, isNull } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/d1";
 import { askJev, JEV_THRESHOLD, type JevResult } from "./ai/categorize";
 import { meetsConfidenceThreshold } from "./ai/confidence";
 import { decide, type JevAnswer } from "./ai/decide";
@@ -18,7 +16,6 @@ import {
 	type AiSwitches,
 	asksJev,
 	readAiSwitches,
-	STILL_ON_SQL,
 	stillOnKeys,
 } from "./db/ai-switches";
 import { applyBankTextRules } from "./db/bank-text-rules";
@@ -35,17 +32,20 @@ import {
 	bumpDoneStatement,
 	type ReaskMark,
 	readRun,
-	reaskClearStatement,
 	reaskKeepStatement,
 	reaskPicks,
 	reaskRestoreStatement,
 } from "./db/resort-run";
 import {
-	categories as categoriesTable,
-	householdPeople,
-	householdSettings,
-	plaidItems,
-} from "./db/schema";
+	activeCategoryOptions,
+	clearReaskMarks,
+	commitSortGroupBatch,
+	connectedBankCount,
+	householdPeopleOptions,
+	lookupMarkStatement,
+	reservedGrant,
+	restoreReaskMarks,
+} from "./db/sort-groups";
 import {
 	releaseSortingTurn,
 	releaseSortingTurnStatement,
@@ -93,13 +93,9 @@ export async function dailyJevCap(
 	// A set-up household has all four strokes drawn, so it has answered the three questions too.
 	if (questionsAnswered(await readFirstTally(db))) return usual;
 
-	const banks = await drizzle(db)
-		.select({ n: count() })
-		.from(plaidItems)
-		.where(isNull(plaidItems.disconnectedAt))
-		.get();
+	const banks = await connectedBankCount(db);
 
-	return Math.max(usual, FIRST_WEEK_CALLS_PER_BANK * (banks?.n ?? 0));
+	return Math.max(usual, FIRST_WEEK_CALLS_PER_BANK * banks);
 }
 
 /** Transactions per group: one read and one write each (decision 139). */
@@ -548,18 +544,9 @@ async function readGroup(
 		if (!asksJev(switches) || (options.bySync && !switches.sortOnArrival))
 			return await none();
 
-		const categories = await drizzle(db)
-			.select({ id: categoriesTable.id, name: categoriesTable.name })
-			.from(categoriesTable)
-			.where(eq(categoriesTable.archived, 0))
-			.orderBy(asc(categoriesTable.sortOrder));
+		const categories = await activeCategoryOptions(db);
 
-		const people = switches.details
-			? await drizzle(db)
-					.select({ id: householdPeople.id, name: householdPeople.name })
-					.from(householdPeople)
-					.orderBy(asc(householdPeople.id))
-			: [];
+		const people = switches.details ? await householdPeopleOptions(db) : [];
 
 		const timeZone = await householdTimeZone(db);
 		const day = todayIn(timeZone);
@@ -644,8 +631,7 @@ async function readGroup(
 
 			cleared = [...leaderMarks, ...followerMarks];
 
-			if (cleared.length > 0)
-				await db.batch([reaskClearStatement(db, cleared, options.turnId)]);
+			await clearReaskMarks(db, cleared, options.turnId);
 
 			// One read for the leaders and their followers. Only the leaders' rows are asked, so only they are in `rows`.
 			const read = cleared.length
@@ -706,12 +692,7 @@ async function readGroup(
 
 		if (rows.length === 0) {
 			// Nothing to ask: any mark this read cleared goes back before the turn is given up.
-			if (cleared.length > 0)
-				await db.batch(
-					cleared.map((mark) =>
-						reaskRestoreStatement(db, mark, options.turnId),
-					),
-				);
+			await restoreReaskMarks(db, cleared, options.turnId);
 
 			return await none();
 		}
@@ -742,11 +723,7 @@ async function readGroup(
 		// takes it back and restores or clears again, and the turn runs out on its own otherwise (decision 160).
 		if (cleared.length > 0) {
 			try {
-				await db.batch(
-					cleared.map((mark) =>
-						reaskRestoreStatement(db, mark, options.turnId),
-					),
-				);
+				await restoreReaskMarks(db, cleared, options.turnId);
 			} catch {
 				throw error;
 			}
@@ -765,13 +742,9 @@ export async function reserveCalls(
 	env: SortEnv,
 	{ day, turnId, wanted }: { day: string; turnId: string; wanted: number },
 ): Promise<{ granted: number }> {
-	const kept = await drizzle(env.DB)
-		.select({ value: householdSettings.value })
-		.from(householdSettings)
-		.where(eq(householdSettings.key, reservedKeyFor(day, turnId)))
-		.get();
+	const kept = await reservedGrant(env.DB, reservedKeyFor(day, turnId));
 
-	if (kept) return { granted: Number(kept.value) };
+	if (kept !== null) return { granted: kept };
 
 	const granted = await reserveJevCalls(
 		env.DB,
@@ -857,34 +830,6 @@ function seenAfterDetails(
 	}
 
 	return seen;
-}
-
-/**
- * The lookup's mark for one answered row (spec §5, lookup_cleared), saved right after the row's answer update so it lands
- * only when that update did (changes() > 0), and only while the lookup switch is still on.
- * `cleared` is the decision made when the row was read, and it is written as 1 only if the row, as the update just left
- * it, still stores Jev's category answer: a confidence is set, and the category source is none (a Maybe, with no category
- * filed) or 'jev' (a filed guess). A person's ('user'), a rule's ('merchant_rule') or a bill's ('bill') category, filed
- * while Jev was asked, means Jev's answer was never stored, so the row is never cleared.
- */
-function lookupMarkStatement(
-	db: D1Database,
-	id: number,
-	mark: { inputMark: string; cleared: boolean },
-	stillOn: string,
-): D1PreparedStatement {
-	return (
-		db
-			// stays raw: an INSERT..SELECT that reads changes() and a shared STILL_ON_SQL guard, batched with raw statements (decision 179)
-			.prepare(
-				`INSERT INTO lookup_cleared (transaction_id, input_mark, cleared)
-			SELECT ?, ?, CASE WHEN ? = 1 AND EXISTS (SELECT 1 FROM transactions t WHERE t.id = ?
-				AND t.category_confidence IS NOT NULL AND (t.category_source IS NULL OR t.category_source = 'jev')) THEN 1 ELSE 0 END
-			WHERE changes() > 0 AND ${STILL_ON_SQL}
-			ON CONFLICT(transaction_id) DO UPDATE SET input_mark = excluded.input_mark, cleared = excluded.cleared`,
-			)
-			.bind(id, mark.inputMark, mark.cleared ? 1 : 0, id, stillOn)
-	);
 }
 
 /**
@@ -1287,29 +1232,16 @@ export async function writeGroup(
 		releaseSortingTurnStatement(db, turn),
 	);
 
-	const saved = await db.batch(statements);
+	const committed = await commitSortGroupBatch(db, statements, reservedKey);
 
-	// The release is the batch's last statement. Changing no row means the turn wasn't this group's when the batch ran.
-	// Its record gone means the save already went through, so there is nothing to save. Its record still there means
-	// another group holds the turn: the step throws, so it is tried again.
-	if ((saved.at(-1)?.meta.changes ?? 0) === 0) {
-		const record = await drizzle(db)
-			.select({ key: householdSettings.key })
-			.from(householdSettings)
-			.where(eq(householdSettings.key, reservedKey))
-			.get();
-
-		if (record) throw new Error("sorting turn taken");
-
-		return { asked, applied: 0, stop: true };
-	}
+	if (!committed.committed) return { asked, applied: 0, stop: true };
 
 	let applied = 0;
 
 	for (const apply of applies)
 		if (
 			apply.categoryId !== null &&
-			(saved[apply.index]?.meta.changes ?? 0) > 0
+			(committed.results[apply.index]?.meta.changes ?? 0) > 0
 		)
 			applied += 1;
 

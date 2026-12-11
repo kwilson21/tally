@@ -2,6 +2,7 @@
 // converted; only "today" depends on a time zone, the household's (decision 67).
 
 import { databaseRefusal, isTableMissing } from "./db/refused";
+import { readTimeZone } from "./db/time-zone";
 
 const MONTHS = [
 	"January",
@@ -53,17 +54,16 @@ export function todayIn(timeZone: string, now: Date = new Date()): string {
  */
 export async function householdTimeZone(db: D1Database): Promise<string> {
 	try {
-		const row = await db
-			// stays raw: refused.ts reads only the top message, and Drizzle's wrapper would hide the missing-table fallback (decision 179)
-			.prepare("SELECT value FROM household_settings WHERE key = 'time_zone'")
-			.first<{ value: string }>();
+		const value = await readTimeZone(db);
 
-		if (row?.value && dateIn(row.value, new Date()) !== null) return row.value;
+		if (value && dateIn(value, new Date()) !== null) return value;
 	} catch (error) {
 		// Only a database not yet migrated may use the default zone. Any other failure (a dropped
 		// connection, an overloaded D1) must fail the request, not quietly give it another date.
 		if (!(error instanceof Error && isTableMissing(databaseRefusal(error))))
-			throw error;
+			throw error instanceof Error && error.cause instanceof Error
+				? error.cause
+				: error;
 	}
 
 	return DEFAULT_TIME_ZONE;

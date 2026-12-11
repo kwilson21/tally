@@ -1,6 +1,9 @@
 // How the feedback rule (src/rules/feedback.ts) reads its fact and saves what it decides (decisions 190 and 206). The rule
 // decides in TypeScript; the database only checks that the sender is still under the hour's limit the rule checked, and
 // raises an error when they are not, so two sends at once cannot both be the tenth.
+import { eq, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/d1";
+import { readySql, releaseSql } from "../machines/feedback-filing";
 import {
 	type FeedbackFacts,
 	type FeedbackRequest,
@@ -10,6 +13,18 @@ import {
 import type { Decided } from "../rules/terms";
 import { decideAndSave, guardedSave } from "./guarded-save";
 import { leftEmpty } from "./refused";
+import { feedback as feedbackTable } from "./schema";
+
+export type FeedbackRow = {
+	id: number;
+	type: string;
+	feeling: string;
+	message: string;
+	page: string;
+	device: string;
+	client_context: string | null;
+	attempts: number;
+};
 
 /** How many messages a sender has stored in the hour before a time, as SQL over those two parameters. */
 const sentThisHour = (sender: string, now: string) =>
@@ -108,3 +123,94 @@ export const decideFeedback = <E>(
 			),
 		gaveUp: "Feedback kept arriving while a message was being saved.",
 	});
+
+/** Reads one stored feedback report by id using Drizzle ORM. */
+export async function readFeedbackRow(
+	db: D1Database,
+	id: number,
+): Promise<FeedbackRow | undefined> {
+	return drizzle(db)
+		.select({
+			id: feedbackTable.id,
+			type: feedbackTable.type,
+			feeling: feedbackTable.feeling,
+			message: feedbackTable.message,
+			page: feedbackTable.page,
+			device: feedbackTable.device,
+			client_context: feedbackTable.clientContext,
+			attempts: feedbackTable.attempts,
+		})
+		.from(feedbackTable)
+		.where(eq(feedbackTable.id, id))
+		.get();
+}
+
+/**
+ * Claims a feedback row for GitHub filing while the filing machine's `readySql()` holds.
+ * Stays raw D1 `.prepare()` so `verification/feedback-integration.test.ts`'s `fakeDb()` stub works.
+ */
+export async function claimFeedbackRow(
+	db: D1Database,
+	id: number,
+): Promise<boolean> {
+	const claim = await db
+		.prepare(
+			`UPDATE feedback SET filing_at = CURRENT_TIMESTAMP, attempts = attempts + 1 WHERE id = ? AND ${readySql()}`,
+		)
+		.bind(id)
+		.run();
+
+	return claim.meta.changes > 0;
+}
+
+/**
+ * Releases a feedback filing claim for a machine transition (`releaseSql`), storing HTTP status when GitHub answered.
+ * Stays raw D1 `.prepare()` for `releaseSql` / `fakeDb()` compatibility.
+ */
+export async function giveBackFeedback(
+	db: D1Database,
+	id: number,
+	move: "REJECTED" | "TOKEN_REFUSED" | "FAILED",
+	status?: number,
+): Promise<void> {
+	const statement = db.prepare(releaseSql(move, status !== undefined));
+
+	await (status === undefined
+		? statement.bind(id)
+		: statement.bind(status, id)
+	).run();
+}
+
+/** Marks a feedback report as filed to GitHub using Drizzle ORM. */
+export async function markFeedbackFiled(
+	db: D1Database,
+	id: number,
+	githubIssueNumber: number,
+	lastStatus: number,
+): Promise<void> {
+	// If GitHub created the issue and this write fails, the next try files it again: a duplicate. No machine can close
+	// that gap, since the number is never stored (decision 221).
+	await drizzle(db)
+		.update(feedbackTable)
+		.set({
+			githubIssueNumber,
+			filedAt: sql`CURRENT_TIMESTAMP`,
+			lastStatus,
+		})
+		.where(eq(feedbackTable.id, id))
+		.run();
+}
+
+/** Lists up to 20 unfiled feedback rows ready for retry using `readySql()`. */
+export async function retryableFeedbackRows(
+	db: D1Database,
+): Promise<FeedbackRow[]> {
+	const rows = await db
+		.prepare(
+			// The created_at wait is the retry's own, not part of the machine's rule for an unfiled row.
+			`SELECT id, type, feeling, message, page, device, client_context, attempts FROM feedback WHERE ${readySql()} AND created_at <= datetime('now', '-10 minutes') ORDER BY id LIMIT 20`,
+		)
+		.all<FeedbackRow>();
+
+	return rows.results;
+}

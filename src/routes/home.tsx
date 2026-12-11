@@ -1,5 +1,3 @@
-import { and, eq, isNull, or, sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/d1";
 import { type Context, Hono } from "hono";
 import type { Child } from "hono/jsx";
 import { actor } from "../actor";
@@ -33,11 +31,14 @@ import {
 	lastMonthSpentCents,
 	threeMonthAverageSpentCents,
 } from "../db/budgets";
-import { COUNTED_JOINS, countedMonthSql } from "../db/counted-month";
+import { readHomeSeenMember, recordHomeSeen } from "../db/first-tally";
 import { homeForecastDays } from "../db/home-forecast";
-import { firstCountedMonth, monthResults } from "../db/month";
-import { householdMembers } from "../db/schema";
-import { NEEDS_CATEGORY, olderNeedsCategoryCount } from "../db/transactions";
+import {
+	firstCountedMonth,
+	monthNeedsCategoryCount,
+	monthResults,
+} from "../db/month";
+import { olderNeedsCategoryCount } from "../db/transactions";
 import { readAtEdge } from "../edge";
 import { numberOfPosted } from "../edge-kinds";
 import { HOME_SEEN_EVERY_MS } from "../first-tally/home-seen";
@@ -61,24 +62,24 @@ import {
 	flaggedBanks,
 	homeBankNotice,
 } from "../stale-bank";
-import { AdjustLink } from "../views/adjust-link";
-import { BillRow } from "../views/bill-row";
-import { BottomSheet } from "../views/bottom-sheet";
-import { BudgetSheet } from "../views/budget-sheet";
-import { EmptyState } from "../views/empty-state";
-import { HomeForecast } from "../views/home-forecast";
-import { HomeSeenCheckIn, type ShownStep } from "../views/home-seen";
-import { HomeTop } from "../views/home-top";
-import { HowFoot } from "../views/how-link";
-import { Layout } from "../views/layout";
-import { MonthEnd, PastNotBudgeted } from "../views/month-end";
-import { MonthNavigation, stripMonths } from "../views/month-navigation";
-import { NotBudgetedRow } from "../views/not-budgeted-row";
-import { ProgressRow } from "../views/progress-row";
-import { SavingsGoalRow } from "../views/savings-goal-row";
-import { SavingsGoalSheet } from "../views/savings-goal-sheet";
-import { readingStatus, readingStep } from "../views/setup-reading";
-import { YourBanks } from "../views/your-banks";
+import { YourBanks } from "../views/accounts/your-banks";
+import { BillRow } from "../views/bills/bill-row";
+import { AdjustLink } from "../views/home/adjust-link";
+import { BudgetSheet } from "../views/home/budget-sheet";
+import { HomeForecast } from "../views/home/home-forecast";
+import { HomeSeenCheckIn, type ShownStep } from "../views/home/home-seen";
+import { HomeTop } from "../views/home/home-top";
+import { MonthEnd, PastNotBudgeted } from "../views/home/month-end";
+import { MonthNavigation, stripMonths } from "../views/home/month-navigation";
+import { NotBudgetedRow } from "../views/home/not-budgeted-row";
+import { SavingsGoalRow } from "../views/home/savings-goal-row";
+import { SavingsGoalSheet } from "../views/home/savings-goal-sheet";
+import { HowFoot } from "../views/layout/how-link";
+import { Layout } from "../views/layout/layout";
+import { readingStatus, readingStep } from "../views/setup/setup-reading";
+import { BottomSheet } from "../views/ui/bottom-sheet";
+import { EmptyState } from "../views/ui/empty-state";
+import { ProgressRow } from "../views/ui/progress-row";
 import { ReadingSwaps, readHomeSetup, redrawSetup } from "./setup";
 
 type App = { Bindings: Env };
@@ -232,15 +233,9 @@ async function renderHome(
 	const canAdjust = summary.categories.some((cat) => linked.has(cat.id));
 	const { spentCents } = summary.uncategorized;
 
-	const needsCount = current
-		? await c.env.DB.prepare(
-				`SELECT COUNT(*) AS n FROM transactions t ${COUNTED_JOINS} WHERE ${countedMonthSql()} = ? AND ${NEEDS_CATEGORY}`,
-			)
-				.bind(month)
-				.first<{ n: number }>()
-		: null;
-
-	const currentNeeds = needsCount?.n ?? 0;
+	const currentNeeds = current
+		? await monthNeedsCategoryCount(c.env.DB, month)
+		: 0;
 
 	const olderNeeds = current
 		? await olderNeedsCategoryCount(c.env.DB, `${month}-01`)
@@ -776,16 +771,7 @@ home.post("/home/seen", async (c) => {
 	if (c.env.DEMO === "true") return c.body(null, 204);
 	const request = { member: actor(c), now: Date.now() };
 
-	const seen = await drizzle(c.env.DB)
-		.select({
-			member: sql<number>`${householdMembers.removedAt} IS NULL`,
-			last_seen_ms: sql<
-				number | null
-			>`unixepoch(${householdMembers.homeSeenAt}) * 1000`,
-		})
-		.from(householdMembers)
-		.where(eq(householdMembers.email, request.member))
-		.get();
+	const seen = await readHomeSeenMember(c.env.DB, request.member);
 
 	const asked = decided(
 		checkIn.decide(request, {
@@ -797,22 +783,12 @@ home.post("/home/seen", async (c) => {
 	// The save checks again what the rule read: the person is still a member, and no other tab's check-in landed inside
 	// the window meanwhile, so one window is written once and an older request never overwrites a newer one.
 	if (asked.kind === "write")
-		await drizzle(c.env.DB)
-			.update(householdMembers)
-			.set({
-				homeSeenAt: sql`datetime(${asked.save.now} / 1000, 'unixepoch')`,
-			})
-			.where(
-				and(
-					eq(householdMembers.email, asked.save.member),
-					isNull(householdMembers.removedAt),
-					or(
-						isNull(householdMembers.homeSeenAt),
-						sql`unixepoch(${householdMembers.homeSeenAt}) <= ${asked.save.now} / 1000 - ${HOME_SEEN_EVERY_MS / 1000}`,
-					),
-				),
-			)
-			.run();
+		await recordHomeSeen(
+			c.env.DB,
+			asked.save.member,
+			asked.save.now,
+			HOME_SEEN_EVERY_MS,
+		);
 	const form = await c.req.parseBody();
 	const shown = SHOWN_STEPS.find((step) => step === form.step);
 

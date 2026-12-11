@@ -9,7 +9,7 @@ import {
 	MAX_UNTICKED,
 	TOO_MANY,
 	TOO_MANY_UNTICKED,
-} from "../views/selection-action-bar";
+} from "../views/transactions/selection-action-bar";
 import { rule, term, unless } from "./terms";
 
 // A selection's refusals, shared by its two actions. Over a limit the words win, even when nothing is left selected.

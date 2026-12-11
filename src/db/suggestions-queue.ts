@@ -1,6 +1,8 @@
 // The one review screen's queue (spec §8.6, decisions 79 and 101, issue #195): every "Maybe …" that a
 // person hasn't answered, in the order the screen asks them. The Band on Settings counts this list and
 // the screen shows it one item at a time, so the two can't drift apart.
+import { and, inArray, isNotNull, ne } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/d1";
 import { BASIS_POINTS, confidencePercent } from "../ai/confidence";
 import { askedBounds, type MaybeKind } from "../ai/maybe";
 import { sameName } from "../settings/category-form";
@@ -23,6 +25,7 @@ import { merchantKeySql } from "./merchant-key";
 import { type NameReview, namesToReview } from "./merchant-names";
 import { type NeverSuggestKind, neverSuggestedSql } from "./never-suggest";
 import { ownNameSql } from "./own-name";
+import { merchants } from "./schema";
 
 /** A transaction a person is asked about: income, a transfer, or a category guess. */
 export type TransactionSuggestion = {
@@ -548,4 +551,55 @@ export async function newCategoryItem(
 	only: SuggestionFilter,
 ): Promise<NewCategorySuggestion | undefined> {
 	return (await newCategorySuggestions(db, only))[0]?.item;
+}
+
+const KEY_CHUNK = 90;
+
+/** Reads stored non-empty display names for `keys` using Drizzle ORM. */
+export async function readStoreDisplayNames(
+	db: D1Database,
+	keys: string[],
+): Promise<Map<string, string>> {
+	const map = new Map<string, string>();
+	const orm = drizzle(db);
+
+	for (let i = 0; i < keys.length; i += KEY_CHUNK) {
+		const chunk = keys.slice(i, i + KEY_CHUNK);
+
+		const rows = await orm
+			.select({
+				key: merchants.rawName,
+				name: merchants.displayName,
+			})
+			.from(merchants)
+			.where(
+				and(
+					inArray(merchants.rawName, chunk),
+					isNotNull(merchants.displayName),
+					ne(merchants.displayName, ""),
+				),
+			)
+			.all();
+
+		for (const row of rows) {
+			if (row.name) map.set(row.key, row.name);
+		}
+	}
+
+	return map;
+}
+
+/** Reads the merchant keys still asked about by `neverSuggestAskedSql(kind)` for item `id`. */
+export async function askedNeverSuggestKeys(
+	db: D1Database,
+	kind: NeverSuggestKind,
+	id: number,
+): Promise<string[]> {
+	// Stays raw: reads from neverSuggestAskedSql(kind) SQL helper.
+	const { results } = await db
+		.prepare(`SELECT key FROM (${neverSuggestAskedSql(kind)})`)
+		.bind(id)
+		.all<{ key: string }>();
+
+	return results.map((row) => row.key);
 }

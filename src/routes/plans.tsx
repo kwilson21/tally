@@ -39,15 +39,15 @@ import {
 	unlinkPayment,
 } from "../rules/plans";
 import { UNDO_MS, undoWords } from "../undo";
-import { sheetAttrs } from "../views/bottom-sheet";
-import { Button } from "../views/button";
-import { Layout } from "../views/layout";
 import {
 	type PlanMonthOption,
 	PlanPaymentPicker,
 	PlanSheet,
 	type PlanValues,
-} from "../views/planned-expense";
+} from "../views/bills/planned-expense";
+import { Layout } from "../views/layout/layout";
+import { sheetAttrs } from "../views/ui/bottom-sheet";
+import { Button } from "../views/ui/button";
 import { page as billsPage } from "./bills";
 
 type App = { Bindings: Env };

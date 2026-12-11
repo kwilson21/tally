@@ -1,7 +1,7 @@
 // How the settings rules (src/rules/settings.ts) read their facts and save what they decide (decisions 190 and 206).
 // The rule decides in TypeScript; the database only checks that what the rule read has not changed since, and raises
 // an error when it has, so a setting is never saved on rows that changed a moment earlier.
-import { eq, type SQL, sql } from "drizzle-orm";
+import { and, eq, inArray, type SQL, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { drizzle } from "drizzle-orm/d1";
 import {
@@ -34,15 +34,19 @@ import { householdSettingUpsert } from "./household-setting";
 import { CLEAR_MERCHANT_RULE_SQL } from "./merchant-rules";
 import {
 	NEVER_SUGGEST_KINDS,
-	type NeverSuggestKind,
 	type NeverSuggestRule,
 	removeNeverSuggestStatement,
 } from "./never-suggest";
 import { leftEmpty } from "./refused";
 import {
+	bankTextRules,
+	categories,
+	forgottenTexts,
 	householdMembers,
 	householdPeople,
 	householdSettings,
+	merchants,
+	neverSuggestRules,
 	pushSubscriptions,
 	transactions,
 } from "./schema";
@@ -143,19 +147,30 @@ export const noFacts = async () => null;
 export async function aiSwitchesFacts(
 	db: D1Database,
 ): Promise<AiSwitchesFacts> {
-	// SAFETY: db.batch returns one D1Result per prepared statement in order: the switch rows, then AI_SWITCHES_VERSION.
-	const [rows, version] = (await db.batch([
-		db.prepare(
-			"SELECT key, value FROM household_settings WHERE key IN ('ai_names', 'ai_details', 'ai_categories', 'ai_income', 'ai_sort_on_arrival', 'ai_lookup_stores')",
-		),
-		db.prepare(`SELECT ${AI_SWITCHES_VERSION} AS version`),
-	])) as [
-		D1Result<{ key: string; value: string }>,
-		D1Result<{ version: string }>,
+	const orm = drizzle(db);
+	const keys = [
+		"ai_names",
+		"ai_details",
+		"ai_categories",
+		"ai_income",
+		"ai_sort_on_arrival",
+		"ai_lookup_stores",
 	];
 
+	const [rows, version] = await orm.batch([
+		orm
+			.select({ key: householdSettings.key, value: householdSettings.value })
+			.from(householdSettings)
+			.where(inArray(householdSettings.key, keys)),
+		orm
+			.select({
+				version: sql<string>`(SELECT COALESCE(group_concat(key || '=' || value, '|'), '') FROM (SELECT key, value FROM household_settings WHERE key IN ('ai_names', 'ai_details', 'ai_categories', 'ai_income', 'ai_sort_on_arrival', 'ai_lookup_stores') ORDER BY key))`,
+			})
+			.from(sql`(SELECT 1)`),
+	]);
+
 	const off = new Set(
-		rows.results.filter((row) => row.value === "off").map((row) => row.key),
+		rows.filter((row) => row.value === "off").map((row) => row.key),
 	);
 
 	return {
@@ -167,7 +182,7 @@ export async function aiSwitchesFacts(
 			sortOnArrival: !off.has("ai_sort_on_arrival"),
 			lookupStores: !off.has("ai_lookup_stores"),
 		},
-		version: version.results[0]?.version ?? "",
+		version: version[0]?.version ?? "",
 	};
 }
 
@@ -198,23 +213,21 @@ export const bankSignInEmailsStatements = (
 
 // A sign-in address.
 
-const ADDRESS_VERSION =
-	"(SELECT COUNT(*) || ':' || COALESCE(MAX(removed_at), '') FROM household_members WHERE email = ?1)";
-
 export async function addressFacts(db: D1Database, email: string) {
-	const row = await db
-		.prepare(
-			`SELECT (SELECT COUNT(*) FROM household_members WHERE email = ?1) AS known, ${ADDRESS_VERSION} AS version`,
-		)
-		.bind(email)
-		.first<{ known: number; version: string }>();
+	const row = await drizzle(db)
+		.select({
+			known: sql<number>`(SELECT COUNT(*) FROM ${householdMembers} WHERE ${householdMembers.email} = ${email})`,
+			version: addressVersion(email),
+		})
+		.from(sql`(SELECT 1)`)
+		.get();
 
 	return { known: row?.known === 1, version: row?.version ?? "" };
 }
 
-/** ADDRESS_VERSION as Drizzle SQL, for the Drizzle guard. The facts reader keeps the text form until it moves. */
+/** ADDRESS_VERSION as Drizzle SQL, for the Drizzle guard. */
 const addressVersion = (email: string) =>
-	sql`(SELECT COUNT(*) || ':' || COALESCE(MAX(${householdMembers.removedAt}), '') FROM ${householdMembers} WHERE ${householdMembers.email} = ${email})`;
+	sql<string>`(SELECT COUNT(*) || ':' || COALESCE(MAX(${householdMembers.removedAt}), '') FROM ${householdMembers} WHERE ${householdMembers.email} = ${email})`;
 
 export const removeAddressStatements = (
 	db: D1Database,
@@ -233,19 +246,19 @@ export const removeAddressStatements = (
 
 // The people of the household.
 
-const PERSON_VERSION =
-	"COALESCE((SELECT hex(name) FROM household_people WHERE id = ?1), 'none')";
-
 export async function personFacts(
 	db: D1Database,
 	id: number,
 ): Promise<PersonFacts> {
-	const row = await db
-		.prepare(
-			`SELECT (SELECT name FROM household_people WHERE id = ?1) AS name, ${PERSON_VERSION} AS version`,
-		)
-		.bind(id)
-		.first<{ name: string | null; version: string }>();
+	const row = await drizzle(db)
+		.select({
+			name: sql<
+				string | null
+			>`(SELECT ${householdPeople.name} FROM ${householdPeople} WHERE ${householdPeople.id} = ${id})`,
+			version: personVersion(id),
+		})
+		.from(sql`(SELECT 1)`)
+		.get();
 
 	return { name: row?.name ?? null, version: row?.version ?? "" };
 }
@@ -253,9 +266,9 @@ export async function personFacts(
 /** The table's own index refuses a name the household has, in any capitals. */
 export const personNameTaken = () => new PersonNameTaken();
 
-/** PERSON_VERSION as Drizzle SQL, for the Drizzle guard. The facts reader keeps the text form until it moves. */
+/** PERSON_VERSION as Drizzle SQL, for the Drizzle guard. */
 const personVersion = (id: number) =>
-	sql`COALESCE((SELECT hex(${householdPeople.name}) FROM ${householdPeople} WHERE ${householdPeople.id} = ${id}), 'none')`;
+	sql<string>`COALESCE((SELECT hex(${householdPeople.name}) FROM ${householdPeople} WHERE ${householdPeople.id} = ${id}), 'none')`;
 
 export const addPersonStatements = (db: D1Database, save: { name: string }) =>
 	inOneBatch(drizzle(db).insert(householdPeople).values({ name: save.name }));
@@ -296,17 +309,22 @@ export const removePersonStatements = (
 const ALWAYS_VERSION =
 	"COALESCE((SELECT COALESCE(default_category_id, 'no rule') FROM merchants WHERE raw_name = ?1), 'none')";
 
+const alwaysVersion = (merchantKey: string) =>
+	sql<string>`COALESCE((SELECT COALESCE(${merchants.defaultCategoryId}, 'no rule') FROM ${merchants} WHERE ${merchants.rawName} = ${merchantKey}), 'none')`;
+
 export async function alwaysRuleFacts(
 	db: D1Database,
 	merchantKey: string,
 ): Promise<AlwaysRuleFacts> {
-	const row = await db
-		.prepare(
-			`SELECT (SELECT COALESCE(NULLIF(display_name, ''), raw_name) FROM merchants
-				WHERE raw_name = ?1 AND default_category_id IS NOT NULL) AS merchant, ${ALWAYS_VERSION} AS version`,
-		)
-		.bind(merchantKey)
-		.first<{ merchant: string | null; version: string }>();
+	const row = await drizzle(db)
+		.select({
+			merchant: sql<
+				string | null
+			>`(SELECT COALESCE(NULLIF(${merchants.displayName}, ''), ${merchants.rawName}) FROM ${merchants} WHERE ${merchants.rawName} = ${merchantKey} AND ${merchants.defaultCategoryId} IS NOT NULL)`,
+			version: alwaysVersion(merchantKey),
+		})
+		.from(sql`(SELECT 1)`)
+		.get();
 
 	return { merchant: row?.merchant ?? null, version: row?.version ?? "" };
 }
@@ -323,35 +341,38 @@ export const removeAlwaysRuleStatements = (
 const NEVER_VERSION =
 	"COALESCE((SELECT hex(merchant_key) || ':' || kind FROM never_suggest_rules WHERE id = ?1), 'none')";
 
+const neverVersion = (id: number) =>
+	sql<string>`COALESCE((SELECT hex(${neverSuggestRules.merchantKey}) || ':' || ${neverSuggestRules.kind} FROM ${neverSuggestRules} WHERE ${neverSuggestRules.id} = ${id}), 'none')`;
+
 export async function neverSuggestLineFacts(
 	db: D1Database,
 	clicked: { id: number; merchantKey: string; kind: string },
 ): Promise<NeverSuggestLineFacts<NeverSuggestRule>> {
 	const knownKind = NEVER_SUGGEST_KINDS.find((known) => known === clicked.kind);
+	const orm = drizzle(db);
 
-	// SAFETY: db.batch returns one D1Result per prepared statement in order: the matching line row, then NEVER_VERSION.
-	const [lineRows, version] = (await db.batch([
-		db
-			.prepare(
-				`SELECT r.id, r.merchant_key AS merchantKey, m.display_name AS displayName, r.kind, r.decided_on AS decidedOn
-				 FROM never_suggest_rules r
-				 LEFT JOIN merchants m ON m.raw_name = r.merchant_key
-				 WHERE r.id = ?1 AND r.merchant_key = ?2 AND r.kind = ?3`,
-			)
-			.bind(clicked.id, clicked.merchantKey, knownKind ?? ""),
-		db.prepare(`SELECT ${NEVER_VERSION} AS version`).bind(clicked.id),
-	])) as [
-		D1Result<{
-			id: number;
-			merchantKey: string;
-			displayName: string | null;
-			kind: NeverSuggestKind;
-			decidedOn: string;
-		}>,
-		D1Result<{ version: string }>,
-	];
+	const [lineRows, version] = await orm.batch([
+		orm
+			.select({
+				id: neverSuggestRules.id,
+				merchantKey: neverSuggestRules.merchantKey,
+				displayName: merchants.displayName,
+				kind: neverSuggestRules.kind,
+				decidedOn: neverSuggestRules.decidedOn,
+			})
+			.from(neverSuggestRules)
+			.leftJoin(merchants, eq(merchants.rawName, neverSuggestRules.merchantKey))
+			.where(
+				and(
+					eq(neverSuggestRules.id, clicked.id),
+					eq(neverSuggestRules.merchantKey, clicked.merchantKey),
+					knownKind ? eq(neverSuggestRules.kind, knownKind) : sql`0`,
+				),
+			),
+		orm.select({ version: neverVersion(clicked.id) }).from(sql`(SELECT 1)`),
+	]);
 
-	const row = knownKind ? lineRows.results[0] : undefined;
+	const row = knownKind ? lineRows[0] : undefined;
 
 	return {
 		line: row
@@ -363,7 +384,7 @@ export async function neverSuggestLineFacts(
 					decidedOn: row.decidedOn,
 				}
 			: null,
-		version: version.results[0]?.version ?? "",
+		version: version[0]?.version ?? "",
 	};
 }
 
@@ -409,12 +430,15 @@ export const removeNeverSuggest = async (
 const TEXT_VERSION = `(COALESCE((SELECT forgotten_at || ':' || COALESCE(previous_forgotten_at, '') FROM forgotten_texts
 	WHERE cleaned_text = ?1), 'none') || '/' || COALESCE((SELECT category_id FROM bank_text_rules WHERE cleaned_text = ?1), 'none'))`;
 
+const textVersionSql = (text: string) =>
+	sql<string>`(COALESCE((SELECT ${forgottenTexts.forgottenAt} || ':' || COALESCE(${forgottenTexts.previousForgottenAt}, '') FROM ${forgottenTexts} WHERE ${forgottenTexts.cleanedText} = ${text}), 'none') || '/' || COALESCE((SELECT ${bankTextRules.categoryId} FROM ${bankTextRules} WHERE ${bankTextRules.cleanedText} = ${text}), 'none'))`;
+
 /** The version of a text's Forget and rule. Whether the text has a learned line is the page's own read. */
 export async function textVersion(db: D1Database, text: string) {
-	const row = await db
-		.prepare(`SELECT ${TEXT_VERSION} AS version`)
-		.bind(text)
-		.first<{ version: string }>();
+	const row = await drizzle(db)
+		.select({ version: textVersionSql(text) })
+		.from(sql`(SELECT 1)`)
+		.get();
 
 	return row?.version ?? "";
 }
@@ -450,37 +474,36 @@ export const forgetStatements = (db: D1Database, save: ForgetWrite) => [
 export const forgetUndoLeftMs = (forgottenAt: number, now: number) =>
 	undoLeftMs(forgottenAt, now);
 
-/** A Forget row's time in milliseconds, as SQL. */
-const FORGOTTEN_MS =
-	"CAST(ROUND((julianday(forgotten_at) - 2440587.5) * 86400000) AS INTEGER)";
-
 const FORGET_VERSION =
 	"COALESCE((SELECT forgotten_at || ':' || COALESCE(previous_forgotten_at, '') FROM forgotten_texts WHERE id = ?1), 'none')";
+
+const forgetVersion = (id: number) =>
+	sql<string>`COALESCE((SELECT ${forgottenTexts.forgottenAt} || ':' || COALESCE(${forgottenTexts.previousForgottenAt}, '') FROM ${forgottenTexts} WHERE ${forgottenTexts.id} = ${id}), 'none')`;
 
 export async function undoForgetFacts(
 	db: D1Database,
 	id: number,
 ): Promise<UndoForgetFacts> {
-	// SAFETY: the batch below lists exactly two statements, so its results are the two D1Results typed here.
-	const [row, version] = (await db.batch([
-		db
-			.prepare(
-				`SELECT ${FORGOTTEN_MS} AS atMs, previous_forgotten_at IS NOT NULL AS hadEarlier FROM forgotten_texts WHERE id = ?1`,
-			)
-			.bind(id),
-		db.prepare(`SELECT ${FORGET_VERSION} AS version`).bind(id),
-	])) as [
-		D1Result<{ atMs: number; hadEarlier: number }>,
-		D1Result<{ version: string }>,
-	];
+	const orm = drizzle(db);
 
-	const forgotten = row.results[0];
+	const [rows, version] = await orm.batch([
+		orm
+			.select({
+				atMs: sql<number>`CAST(ROUND((julianday(${forgottenTexts.forgottenAt}) - 2440587.5) * 86400000) AS INTEGER)`,
+				hadEarlier: sql<number>`${forgottenTexts.previousForgottenAt} IS NOT NULL`,
+			})
+			.from(forgottenTexts)
+			.where(eq(forgottenTexts.id, id)),
+		orm.select({ version: forgetVersion(id) }).from(sql`(SELECT 1)`),
+	]);
+
+	const forgotten = rows[0];
 
 	return {
 		forgotten: forgotten
 			? { atMs: forgotten.atMs, hadEarlier: forgotten.hadEarlier === 1 }
 			: null,
-		version: version.results[0]?.version ?? "",
+		version: version[0]?.version ?? "",
 	};
 }
 
@@ -512,6 +535,9 @@ export const undoForgetStatements = (db: D1Database, save: UndoForgetWrite) => [
 const CHANGE_VERSION = `(COALESCE((SELECT archived FROM categories WHERE id = ?2), 'none') || '/'
 	|| COALESCE((SELECT category_id FROM bank_text_rules WHERE cleaned_text = ?1), 'none'))`;
 
+const changeVersion = (text: string, categoryId: number) =>
+	sql<string>`(COALESCE((SELECT ${categories.archived} FROM ${categories} WHERE ${categories.id} = ${categoryId}), 'none') || '/' || COALESCE((SELECT ${bankTextRules.categoryId} FROM ${bankTextRules} WHERE ${bankTextRules.cleanedText} = ${text}), 'none'))`;
+
 /** What a Change reads beside the page's own line: the chosen category, with the version. */
 export async function changeLineFacts(
 	db: D1Database,
@@ -519,17 +545,16 @@ export async function changeLineFacts(
 	categoryId: number,
 	line: ChangeLineFacts["line"],
 ): Promise<ChangeLineFacts> {
-	const row = await db
-		.prepare(
-			`SELECT c.id, c.name, c.archived, ${CHANGE_VERSION} AS version FROM (SELECT 1) LEFT JOIN categories c ON c.id = ?2`,
-		)
-		.bind(text, categoryId)
-		.first<{
-			id: number | null;
-			name: string | null;
-			archived: number | null;
-			version: string;
-		}>();
+	const row = await drizzle(db)
+		.select({
+			id: categories.id,
+			name: categories.name,
+			archived: categories.archived,
+			version: changeVersion(text, categoryId),
+		})
+		.from(sql`(SELECT 1)`)
+		.leftJoin(categories, eq(categories.id, categoryId))
+		.get();
 
 	return {
 		line,

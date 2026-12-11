@@ -7,7 +7,11 @@ import { vi } from "vitest";
 import { saveAiSwitches } from "../../src/db/ai-switches";
 import type { Json } from "../../src/json";
 import { encryptToken } from "../../src/plaid/token-crypto";
-import { GOOD_ACCOUNT, GOOD_PAGE, GOOD_TRANSACTION } from "../sync-page-corpus";
+import {
+	GOOD_ACCOUNT,
+	GOOD_PAGE,
+	GOOD_TRANSACTION,
+} from "../accounts/sync-page-corpus";
 import { forwardMember } from "./present";
 
 /** A value a sync can throw: an Error (a Plaid error is one), or a value a save rejected with, which may be any of these. */

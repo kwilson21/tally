@@ -1,6 +1,3 @@
-import { eq, isNotNull, sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/d1";
-import { alias } from "drizzle-orm/sqlite-core";
 import { type Context, Hono } from "hono";
 import type { Child } from "hono/jsx";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -19,19 +16,19 @@ import {
 	MAX_BALANCE_CENTS,
 	netWorthCents,
 } from "../db/accounts";
+import {
+	cardTransactionCount,
+	latestBankTransactionDate,
+	removeAppleCardAccount,
+	seedDemoCardMonths,
+} from "../db/apple-card";
 import { accountsWithHistory } from "../db/balance-history";
 import {
-	APPLE_CARD_KEPT,
-	forgetCardPayDeposits,
-	forgetPayDeposits,
-	takeBackBankStrokes,
-} from "../db/first-tally";
-import {
-	accounts as accountsTable,
-	balanceHistory,
-	plaidItems,
-	transactions,
-} from "../db/schema";
+	type DisconnectItem,
+	disconnectBank,
+	readConnection,
+	readDisconnectItem,
+} from "../db/plaid-items";
 import {
 	APPLE_CARD_SAMPLE_BALANCE_CENTS,
 	appleCardSample,
@@ -44,27 +41,29 @@ import { netWorthView } from "../net-worth";
 import { afterSyncSteps } from "../plaid/after-sync";
 import { askBank, plaidBankFor } from "../plaid/bank-request";
 import type { PlaidEnv } from "../plaid/client";
-import { disconnectStatement, readConnection } from "../plaid/item-store";
 import { sortAfterSync } from "../plaid/sort-after-sync";
 import { type SyncAllResult, syncAllItems } from "../plaid/sync-all";
 import { removeAppleCard, syncNow, uploadAppleCard } from "../rules/accounts";
 import { decided } from "../rules/terms";
-import { AccountsTop } from "../views/accounts-top";
-import { AppleCardGroup, type AppleCardView } from "../views/apple-card-group";
-import { AppleCardRemove } from "../views/apple-card-remove";
-import { AppleCardSheet } from "../views/apple-card-sheet";
-import { BankGroup } from "../views/bank-group";
-import { BottomSheet, sheetAttrs } from "../views/bottom-sheet";
-import { Button } from "../views/button";
-import { Chip } from "../views/chip";
-import { EmptyState } from "../views/empty-state";
-import { Layout } from "../views/layout";
+import { AccountsTop } from "../views/accounts/accounts-top";
+import {
+	AppleCardGroup,
+	type AppleCardView,
+} from "../views/accounts/apple-card-group";
+import { AppleCardRemove } from "../views/accounts/apple-card-remove";
+import { AppleCardSheet } from "../views/accounts/apple-card-sheet";
+import { BankGroup } from "../views/accounts/bank-group";
 import {
 	LinkBank,
 	LinkBankButton,
 	LinkBankError,
 	plaidScripts,
-} from "../views/link-bank";
+} from "../views/accounts/link-bank";
+import { Layout } from "../views/layout/layout";
+import { BottomSheet, sheetAttrs } from "../views/ui/bottom-sheet";
+import { Button } from "../views/ui/button";
+import { Chip } from "../views/ui/chip";
+import { EmptyState } from "../views/ui/empty-state";
 import { enabled } from "./plaid";
 
 type App = { Bindings: Env; Variables: { actor: string } };
@@ -434,15 +433,7 @@ function uploadDone(c: Context<App>, message: string, isHtmx: boolean) {
  */
 async function sampleUpload(c: Context<App>, isHtmx: boolean) {
 	const today = await householdToday(c.env.DB);
-
-	const latest = await drizzle(c.env.DB)
-		.select({ date: sql<string | null>`max(${transactions.date})` })
-		.from(transactions)
-		.innerJoin(accountsTable, eq(accountsTable.id, transactions.accountId))
-		.where(isNotNull(accountsTable.plaidItemId))
-		.get();
-
-	const anchor = latest?.date ?? today;
+	const anchor = (await latestBankTransactionDate(c.env.DB)) ?? today;
 	const read = parseAppleCsv(appleCardSample(anchor));
 
 	// The sample is written by the code above, so a sample that doesn't read is a bug, never a visitor's mistake.
@@ -459,7 +450,7 @@ async function sampleUpload(c: Context<App>, isHtmx: boolean) {
 	await afterUpload(c, result.addedIds);
 
 	try {
-		await demoCardMonths(c.env.DB, anchor);
+		await seedDemoCardMonths(c.env.DB, anchor, APPLE_CARD_SAMPLE_BALANCE_CENTS);
 	} catch {
 		// Fixed words only: the demo's months are not worth a row or an error's detail in the log.
 		console.error("apple card months failed");
@@ -497,53 +488,6 @@ async function afterUpload(c: Context<App>, addedIds: number[]) {
 				{ rulesApplied: !steps.rulesFailed },
 			),
 		);
-}
-
-/**
- * The demo's card keeps its months: a balance on each day the seeded banks have one, from the first of them, typed on the
- * anchor. Without this the demo's line would start on the day of the sample instead of six months back.
- */
-async function demoCardMonths(db: D1Database, anchor: string) {
-	const orm = drizzle(db);
-	const seeded = alias(balanceHistory, "h");
-	const seededBank = alias(accountsTable, "a");
-
-	await orm.batch([
-		orm
-			.insert(balanceHistory)
-			.select(
-				orm
-					.select({
-						accountId:
-							sql<number>`(SELECT id FROM accounts WHERE subtype = 'apple_card')`.as(
-								"account_id",
-							),
-						date: seeded.date,
-						balanceCents: sql<number>`${APPLE_CARD_SAMPLE_BALANCE_CENTS}`.as(
-							"balance_cents",
-						),
-					})
-					.from(seeded)
-					.innerJoin(seededBank, eq(seededBank.id, seeded.accountId))
-					.where(isNotNull(seededBank.plaidItemId))
-					.groupBy(seeded.date),
-			)
-			.onConflictDoUpdate({
-				target: [balanceHistory.accountId, balanceHistory.date],
-				set: { balanceCents: sql`excluded.balance_cents` },
-			}),
-		orm
-			.update(accountsTable)
-			.set({
-				balanceOn: anchor,
-				countedFrom: sql`(${orm
-					.select({ earliest: sql<string>`MIN(${seeded.date})` })
-					.from(seeded)
-					.innerJoin(seededBank, eq(seededBank.id, seeded.accountId))
-					.where(isNotNull(seededBank.plaidItemId))})`,
-			})
-			.where(eq(accountsTable.subtype, "apple_card")),
-	]);
 }
 
 /**
@@ -721,39 +665,6 @@ accounts.post("/accounts/sync", async (c) => {
 	return c.html(<AccountsSummary env={c.env} alert={alert} />);
 });
 
-type DisconnectItem = {
-	id: number;
-	institution_name: string;
-	access_token_encrypted: ArrayBuffer;
-	status: string;
-	disconnected_at: string | null;
-	account_count: number;
-	transaction_count: number;
-};
-
-async function disconnectItem(
-	db: D1Database,
-	id: number,
-): Promise<DisconnectItem | undefined> {
-	return drizzle(db)
-		.select({
-			id: plaidItems.id,
-			institution_name: plaidItems.institutionName,
-			// The token is read as the raw blob (ArrayBuffer), not as Drizzle's Buffer.
-			access_token_encrypted: sql<ArrayBuffer>`${plaidItems.accessTokenEncrypted}`,
-			status: plaidItems.status,
-			disconnected_at: plaidItems.disconnectedAt,
-			account_count: sql<number>`COUNT(DISTINCT ${accountsTable.id})`,
-			transaction_count: sql<number>`COUNT(CASE WHEN ${transactions.isSplit} = 0 THEN 1 END)`,
-		})
-		.from(plaidItems)
-		.leftJoin(accountsTable, eq(accountsTable.plaidItemId, plaidItems.id))
-		.leftJoin(transactions, eq(transactions.accountId, accountsTable.id))
-		.where(eq(plaidItems.id, id))
-		.groupBy(plaidItems.id)
-		.get();
-}
-
 function DisconnectPage({
 	item,
 	error,
@@ -830,7 +741,7 @@ accounts.get("/accounts/:itemId{[0-9]+}/disconnect", async (c) => {
 	const itemId = readAtEdge(RowId, c.req.param("itemId"));
 
 	if (!itemId.ok) return c.notFound();
-	const item = await disconnectItem(c.env.DB, itemId.value);
+	const item = await readDisconnectItem(c.env.DB, itemId.value);
 
 	if (!item || item.disconnected_at !== null) return c.notFound();
 
@@ -854,7 +765,7 @@ accounts.post("/accounts/:itemId{[0-9]+}/disconnect", async (c) => {
 	const itemId = readAtEdge(RowId, c.req.param("itemId"));
 
 	if (!itemId.ok) return c.notFound();
-	const item = await disconnectItem(c.env.DB, itemId.value);
+	const item = await readDisconnectItem(c.env.DB, itemId.value);
 
 	if (!item) return c.notFound();
 	const already = `${item.institution_name} is already disconnected.`;
@@ -885,34 +796,10 @@ accounts.post("/accounts/:itemId{[0-9]+}/disconnect", async (c) => {
 			502,
 		);
 
-	// One batch is one transaction. Each delete runs only while the bank is still connected, and the
-	// disconnect comes last, so a second submit (another tab kept the history) deletes nothing.
-	const stillConnected =
-		"EXISTS (SELECT 1 FROM plaid_items WHERE id = ? AND disconnected_at IS NULL)";
-
-	// The pay record's copies of the deposits go first, since they are found through the bank's transactions.
-	const statements = deleteHistory
-		? [
-				forgetPayDeposits(c.env.DB, item.id),
-				c.env.DB.prepare(
-					`DELETE FROM transactions WHERE account_id IN (SELECT id FROM accounts WHERE plaid_item_id = ?) AND ${stillConnected}`,
-				).bind(item.id, item.id),
-				c.env.DB.prepare(
-					`DELETE FROM balance_history WHERE account_id IN (SELECT id FROM accounts WHERE plaid_item_id = ?) AND ${stillConnected}`,
-				).bind(item.id, item.id),
-				c.env.DB.prepare(
-					`DELETE FROM accounts WHERE plaid_item_id = ? AND ${stillConnected}`,
-				).bind(item.id, item.id),
-			]
-		: [];
-
-	// Before setup is done, the last connected bank going takes the four strokes back (spec §8.8), in this batch.
-	statements.push(takeBackBankStrokes(c.env.DB, item.id));
-	statements.push(disconnectStatement(c.env.DB, item.id));
-	let results: D1Result[];
+	let disconnected: boolean;
 
 	try {
-		results = await c.env.DB.batch(statements);
+		disconnected = await disconnectBank(c.env.DB, item.id, deleteHistory);
 	} catch {
 		// Plaid has let go; a retry finishes, since Plaid then answers ITEM_NOT_FOUND.
 		return c.html(
@@ -925,7 +812,7 @@ accounts.post("/accounts/:itemId{[0-9]+}/disconnect", async (c) => {
 		);
 	}
 
-	if (results.at(-1)?.meta.changes === 0) return backToAccounts(c, already);
+	if (!disconnected) return backToAccounts(c, already);
 
 	return backToAccounts(
 		c,
@@ -934,19 +821,6 @@ accounts.post("/accounts/:itemId{[0-9]+}/disconnect", async (c) => {
 			: `Disconnected ${item.institution_name}.`,
 	);
 });
-
-/** The card's transactions a person can see: split parts don't count (as Disconnect's page counts them). */
-async function cardTransactionCount(db: D1Database, accountId: number) {
-	const row = await drizzle(db)
-		.select({
-			n: sql<number>`COUNT(CASE WHEN ${transactions.isSplit} = 0 THEN 1 END)`,
-		})
-		.from(transactions)
-		.where(eq(transactions.accountId, accountId))
-		.get();
-
-	return row?.n ?? 0;
-}
 
 /** Remove Apple Card's page, as Disconnect's is (spec §8.10): the card leaves net worth, and its rows stay unless ticked. */
 function RemovePage({
@@ -1013,34 +887,12 @@ accounts.post("/accounts/apple-card/remove", async (c) => {
 	if (!card || asked.kind !== "write") return backToAccounts(c, already);
 	const { deleteHistory } = asked.save;
 
-	// Keeping the rows only marks the card removed and clears its balance, so it leaves net worth until a balance is typed.
-	// Deleting runs the pay cleanup first (it finds the card's rows), then the rows, their balances, and the account last,
-	// so the account's changes say whether this removal went through. Each statement needs the card still kept.
-	const statements = deleteHistory
-		? [
-				forgetCardPayDeposits(c.env.DB),
-				c.env.DB.prepare(
-					`DELETE FROM transactions WHERE account_id IN (SELECT id FROM accounts WHERE subtype = 'apple_card') AND ${APPLE_CARD_KEPT}`,
-				),
-				c.env.DB.prepare(
-					`DELETE FROM balance_history WHERE account_id IN (SELECT id FROM accounts WHERE subtype = 'apple_card') AND ${APPLE_CARD_KEPT}`,
-				),
-				c.env.DB.prepare(
-					"DELETE FROM accounts WHERE subtype = 'apple_card' AND removed_at IS NULL",
-				),
-			]
-		: [
-				c.env.DB.prepare(
-					"UPDATE accounts SET removed_at = datetime('now'), balance_on = NULL WHERE subtype = 'apple_card' AND removed_at IS NULL",
-				),
-			];
-
 	// The count the failure page shows is read before the batch: a failed batch must not be followed by a read that can fail too.
 	const count = await cardTransactionCount(c.env.DB, card.id);
-	let results: D1Result[];
+	let removed: boolean;
 
 	try {
-		results = await c.env.DB.batch(statements);
+		removed = await removeAppleCardAccount(c.env.DB, deleteHistory);
 	} catch {
 		return c.html(
 			<RemovePage
@@ -1053,7 +905,7 @@ accounts.post("/accounts/apple-card/remove", async (c) => {
 		);
 	}
 
-	if (results.at(-1)?.meta.changes === 0) return backToAccounts(c, already);
+	if (!removed) return backToAccounts(c, already);
 
 	return backToAccounts(
 		c,

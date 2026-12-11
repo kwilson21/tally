@@ -1,41 +1,9 @@
-import { eq } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/d1";
-import { plaidItems } from "../db/schema";
-import { releaseLeaseSql, takeLeaseSql } from "../machines/plaid-lease";
+import { releaseSyncLease, takeSyncLease } from "../db/plaid-items";
 import type { SyncResult } from "./sync";
 
 // The bank's sync lease (#1164, decision 210): a run takes the lease, and the lease is given back on every way the run
 // ends, a return, a throw, a refusal from Plaid or an abort. A lease that is not taken is never released, so nothing is
 // given back that another run holds.
-
-/**
- * Takes the bank's lease for `lockId`. True when this run holds it. False when a live lease is held or the bank is
- * disconnected: the run is skipped. Throws "Plaid Item not found" when the bank has no row.
- */
-async function takeLease(
-	db: D1Database,
-	itemRowId: number,
-	lockId: string,
-): Promise<boolean> {
-	const lock = await db
-		.prepare(takeLeaseSql("?", "?"))
-		.bind(lockId, itemRowId)
-		.run();
-
-	if (lock.meta.changes === 0) {
-		const exists = await drizzle(db)
-			.select({ id: plaidItems.id })
-			.from(plaidItems)
-			.where(eq(plaidItems.id, itemRowId))
-			.get();
-
-		if (!exists) throw new Error("Plaid Item not found");
-
-		return false;
-	}
-
-	return true;
-}
 
 function abortError(signal: AbortSignal): Error {
 	return signal.reason instanceof Error
@@ -83,7 +51,7 @@ export async function withSyncLease(
 ): Promise<SyncResult> {
 	if (signal?.aborted) throw abortError(signal);
 
-	const taken = await takeLease(db, itemRowId, lockId);
+	const taken = await takeSyncLease(db, itemRowId, lockId);
 
 	if (!taken) {
 		if (signal?.aborted) throw abortError(signal);
@@ -97,7 +65,7 @@ export async function withSyncLease(
 		return await raceWithAbort(body(), signal);
 	} finally {
 		try {
-			await db.prepare(releaseLeaseSql("?", "?")).bind(itemRowId, lockId).run();
+			await releaseSyncLease(db, itemRowId, lockId);
 		} catch {
 			// Only the item row id is logged: no error message, lock id, token or transaction detail.
 			console.error(

@@ -3,8 +3,8 @@ import { addressOf } from "../address";
 import { householdToday } from "../dates";
 import { loadTrends } from "../db/trends";
 import { buildTrends } from "../trends";
-import { Layout } from "../views/layout";
-import { TrendsScreen } from "../views/trends";
+import { TrendsScreen } from "../views/home/trends";
+import { Layout } from "../views/layout/layout";
 
 export const trends = new Hono<{ Bindings: Env }>();
 

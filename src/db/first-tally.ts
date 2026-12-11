@@ -3,12 +3,33 @@
 // and the pay, bills and savings answers. Setup is done at the budgets stroke. A household set up before the feature
 // shipped has its strokes drawn with no day (migration 0057, and 0061 takes the count stroke out), so it reads as set up.
 
-import { eq } from "drizzle-orm";
+import { and, count, eq, isNotNull, isNull, min, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { z } from "zod";
+import type { BillSuggestion } from "../bills/find";
+import { insertBillStatements } from "../bills/write";
+import { isRealMonth } from "../dates";
+import type { BudgetAsk } from "../first-tally/budgets";
 import type { PayDeposit } from "../first-tally/pay";
 import type { Json } from "../json";
-import { householdSettings } from "./schema";
+import {
+	COUNTED_JOINS,
+	COUNTED_SPENDING,
+	countedCategorySql,
+	countedMonthSql,
+} from "./counted-month";
+import { PERSON_INCOME_SET_SQL, storedIncomeGuessSql } from "./income";
+import { merchantKeySql } from "./merchant-key";
+import { currentGoalSql, savingsGoalStatement } from "./savings-goals";
+import {
+	accounts,
+	bills,
+	householdMembers,
+	householdSettings,
+	plaidItems,
+	transactions,
+} from "./schema";
+import { askedSql, payAskedSql } from "./suggestions-queue";
 
 /**
  * The four strokes of the first week (P125 E, decision 148): link a bank, your pay, your bills, and your budgets (the
@@ -650,4 +671,497 @@ export function keptBillStatement(
 			)
 			.bind(KEY, cents)
 	);
+}
+
+/** True when the pay question has nothing left to ask: PAY_SQL's own predicate, so the strokes' guard can't drift from the page's query. */
+export const NO_PAY_LEFT_SQL = `NOT EXISTS (SELECT 1 FROM transactions t WHERE ${payAskedSql("t")})`;
+
+export type FirstPagePayRow = {
+	id: number;
+	key: string;
+	displayName: string | null;
+	date: string;
+	cents: number;
+};
+
+/** The money in Tally marked as income that nobody has decided, in key and date order. */
+export async function readPayRows(db: D1Database): Promise<FirstPagePayRow[]> {
+	// Stays raw: uses payAskedSql and merchantKeySql SQL fragments.
+	const { results } = await db
+		.prepare(
+			`SELECT t.id AS id, ${merchantKeySql("t")} AS key, m.display_name AS displayName, t.date AS date, -t.amount_cents AS cents
+			FROM transactions t LEFT JOIN merchants m ON m.raw_name = ${merchantKeySql("t")}
+			WHERE ${payAskedSql("t")} ORDER BY key, t.date`,
+		)
+		.all<FirstPagePayRow>();
+
+	return results;
+}
+
+/**
+ * Records a pay answer (Yes/No) over the shown deposits atomically in one D1 batch: records maybe_answers for
+ * unsure guesses, updates transactions, and writes the first_tally pay record. Returns the rows changed.
+ */
+export async function savePayAnswer(
+	db: D1Database,
+	input: {
+		merchantKey: string;
+		deposits: Record<string, PayDeposit>;
+		answer: PayAnswer;
+		today: string;
+		who: string;
+		shownJson: string;
+	},
+): Promise<number> {
+	const { merchantKey, deposits, answer, today, who, shownJson } = input;
+
+	const shownWhere = `${payAskedSql("transactions")}
+				AND transactions.id IN (SELECT json_extract(value, '$.id') FROM json_each(?))
+				AND NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE NOT EXISTS (SELECT 1 FROM transactions s
+					WHERE s.id = json_extract(j.value, '$.id') AND s.date = json_extract(j.value, '$.date')
+					AND -s.amount_cents = json_extract(j.value, '$.cents')
+					AND ${merchantKeySql("s")} = json_extract(j.value, '$.key') AND ${payAskedSql("s")}))`;
+
+	// Stays raw batch: json_each snapshot check + conditional maybe_answers + payAnswerStatement changes() guard.
+	const [, changed] = await db.batch([
+		db
+			.prepare(
+				`INSERT INTO maybe_answers (kind, confidence, answer, household_day)
+				SELECT 'income', ${storedIncomeGuessSql("transactions")}, ?, ?
+				FROM transactions WHERE ${shownWhere} AND ${askedSql("income", storedIncomeGuessSql("transactions"))}`,
+			)
+			.bind(answer, today, shownJson, shownJson),
+		db
+			.prepare(
+				`UPDATE transactions SET ${PERSON_INCOME_SET_SQL} WHERE ${shownWhere}`,
+			)
+			.bind(answer === "yes" ? 1 : 0, who, shownJson, shownJson),
+		payAnswerStatement(db, merchantKey, { [answer]: deposits }),
+	]);
+
+	return changed?.meta.changes ?? 0;
+}
+
+/**
+ * True when a budget applies to the category row `alias` names in `month`: one set from that month or an earlier one, since
+ * a budget takes effect from its month on. `month` is code (YYYY-MM), checked here.
+ */
+export function budgetAppliesSql(alias: string, month: string): string {
+	if (!isRealMonth(month)) throw new Error(`not a month: ${month}`);
+
+	return `EXISTS (SELECT 1 FROM budget_amounts b WHERE b.category_id = ${alias}.id AND b.effective_month <= '${month}')`;
+}
+
+/**
+ * True when the category row `alias` names is still asked by the budgets step: active, with no budget that applies this
+ * month, and no answer in first_tally. `month` is code (YYYY-MM), checked here.
+ */
+export function budgetAskedSql(alias: string, month: string): string {
+	return `${alias}.archived = 0
+		AND NOT ${budgetAppliesSql(alias, month)}
+		AND NOT EXISTS (SELECT 1 FROM household_settings h WHERE h.key = 'first_tally' AND json_type(h.value, '$.budgets."' || ${alias}.id || '"') IS NOT NULL)`;
+}
+
+function noPayOrBudgetLeftSql(month: string): string {
+	return `${NO_PAY_LEFT_SQL} AND NOT EXISTS (SELECT 1 FROM categories c WHERE ${budgetAskedSql("c", month)})`;
+}
+
+/**
+ * The guard of the budgets stroke, as SQL: the pay and bills strokes are drawn, and no pay or budget question is left
+ * (noPayOrBudgetLeftSql), and savings is answered or a goal already exists.
+ */
+export function budgetsStrokeGuard(month: string): string {
+	return `EXISTS (SELECT 1 FROM household_settings h WHERE h.key = 'first_tally' AND json_type(h.value, '$.strokes.pay') IS NOT NULL AND json_type(h.value, '$.strokes.bills') IS NOT NULL)
+		AND ${noPayOrBudgetLeftSql(month)}
+		AND (EXISTS (SELECT 1 FROM household_settings h WHERE h.key = 'first_tally' AND json_type(h.value, '$.savings') IS NOT NULL) OR ${currentGoalSql(month)} IS NOT NULL)`;
+}
+
+const SAVINGS_RECORD_SQL = `json_type(value, '$.strokes.pay') IS NOT NULL AND json_type(value, '$.strokes.bills') IS NOT NULL
+	AND json_type(value, '$.strokes.budgets') IS NULL AND json_type(value, '$.savings') IS NULL`;
+
+function savingsOpenSql(month: string): string {
+	return `${SAVINGS_RECORD_SQL} AND ${noPayOrBudgetLeftSql(month)}`;
+}
+
+/** True while the record has no savings answer and its budgets stroke isn't drawn. */
+export async function savingsOpen(db: D1Database): Promise<boolean> {
+	// Stays raw: uses json_type on household_settings.value.
+	const row = await db
+		.prepare(
+			`SELECT EXISTS (SELECT 1 FROM household_settings WHERE key = 'first_tally' AND ${SAVINGS_RECORD_SQL}) AS open`,
+		)
+		.first<{ open: number }>();
+
+	return row?.open === 1;
+}
+
+/** Copies a current goal above $0 into `first_tally.savings` while the savings question is open. */
+export function savingsCopyStatement(
+	db: D1Database,
+	month: string,
+): D1PreparedStatement {
+	return db.prepare(
+		`UPDATE household_settings SET value = json_set(value, '$.savings', ${currentGoalSql(month)})
+		WHERE key = 'first_tally' AND ${savingsOpenSql(month)} AND ${currentGoalSql(month)} IS NOT NULL`,
+	);
+}
+
+/** Writes the savings answer into `first_tally.savings` while the question is open. */
+export function savingsAnswerStatement(
+	db: D1Database,
+	month: string,
+	answer: number | "skipped",
+): D1PreparedStatement {
+	return db
+		.prepare(
+			`UPDATE household_settings SET value = json_set(value, '$.savings', COALESCE(${currentGoalSql(month)}, ?1))
+			WHERE key = 'first_tally' AND ${savingsOpenSql(month)}`,
+		)
+		.bind(answer);
+}
+
+/** Saves the setup savings answer, optional goal row, and budgets stroke in one atomic D1 batch. */
+export async function saveSetupSavingsAnswer(
+	db: D1Database,
+	input: {
+		month: string;
+		today: string;
+		answer: "save" | "skip";
+		cents: number;
+	},
+): Promise<boolean> {
+	const { month, today, answer, cents } = input;
+
+	// Stays raw batch: changes() guard between savingsAnswerStatement, savingsGoalStatement, and strokeStatement.
+	const results = await db.batch([
+		savingsAnswerStatement(db, month, answer === "save" ? cents : "skipped"),
+		...(answer === "save"
+			? [
+					savingsGoalStatement(
+						db,
+						cents,
+						month,
+						`changes() > 0 AND ${currentGoalSql(month)} IS NULL`,
+					),
+				]
+			: []),
+		strokeStatement(db, "budgets", today, budgetsStrokeGuard(month)),
+	]);
+
+	return (results[0]?.meta.changes ?? 0) > 0;
+}
+
+/** Spent per category per month over `[first, last]` as Home's budget rows count it. */
+export async function readMonthlySpent(
+	db: D1Database,
+	first: string,
+	last: string,
+): Promise<{ categoryId: number | null; month: string; cents: number }[]> {
+	// Stays raw: uses COUNTED_JOINS, countedCategorySql, countedMonthSql, and COUNTED_SPENDING.
+	const { results } = await db
+		.prepare(
+			`SELECT ${countedCategorySql()} AS categoryId, ${countedMonthSql()} AS month, SUM(t.amount_cents) AS cents
+			FROM transactions t ${COUNTED_JOINS}
+			WHERE ${COUNTED_SPENDING} AND ${countedMonthSql()} BETWEEN ?1 AND ?2
+			GROUP BY categoryId, month`,
+		)
+		.bind(first, last)
+		.all<{ categoryId: number | null; month: string; cents: number }>();
+
+	return results;
+}
+
+/** Counts active categories and how many already have a budget applying in `month`. */
+export async function readNothingAskedCounts(
+	db: D1Database,
+	month: string,
+): Promise<{ active: number; budgeted: number } | null> {
+	// Stays raw: uses budgetAppliesSql correlated EXISTS.
+	const row = await db
+		.prepare(
+			`SELECT COUNT(*) AS active, COALESCE(SUM(CASE WHEN ${budgetAppliesSql("c", month)} THEN 1 ELSE 0 END), 0) AS budgeted
+			FROM categories c WHERE c.archived = 0`,
+		)
+		.first<{ active: number; budgeted: number }>();
+
+	return row ?? null;
+}
+
+/** Active categories still asked by the budgets step, in sort order. */
+export async function readBudgetsAskedCategories(
+	db: D1Database,
+	month: string,
+): Promise<{ id: number; name: string; icon: string; color: string }[]> {
+	// Stays raw: uses budgetAskedSql with json_type on first_tally.
+	const { results } = await db
+		.prepare(
+			`SELECT c.id AS id, c.name AS name, c.icon AS icon, c.color AS color FROM categories c WHERE ${budgetAskedSql("c", month)}
+			ORDER BY c.sort_order, c.id`,
+		)
+		.all<{ id: number; name: string; icon: string; color: string }>();
+
+	return results;
+}
+
+/** The history's earliest transaction date, using Drizzle ORM. */
+export async function readHistoryFirstDate(
+	db: D1Database,
+): Promise<string | null> {
+	const row = await drizzle(db)
+		.select({ first: min(transactions.date) })
+		.from(transactions)
+		.get();
+
+	return row?.first ?? null;
+}
+
+const HISTORY_FIRST_SQL = "SELECT MIN(date) AS first FROM transactions";
+
+function budgetWriteStatement(
+	db: D1Database,
+	ask: BudgetAsk,
+	answer: Extract<BudgetAnswer, { cents: number }>,
+	month: string,
+	firstDate: string | null,
+): D1PreparedStatement {
+	const asked = `EXISTS (SELECT 1 FROM categories c WHERE c.id = ?1 AND ${budgetAskedSql("c", month)})`;
+
+	const upsert =
+		"ON CONFLICT (category_id, effective_month) DO UPDATE SET amount_cents = excluded.amount_cents";
+
+	if (answer.kind === "another")
+		return db
+			.prepare(
+				`INSERT INTO budget_amounts (category_id, effective_month, amount_cents) SELECT ?1, ?2, ?3 WHERE ${asked}
+			${upsert}`,
+			)
+			.bind(ask.id, month, answer.cents);
+	const n = Math.trunc(ask.months.length);
+
+	const total = `SELECT COALESCE(SUM(t.amount_cents), 0) AS total FROM transactions t ${COUNTED_JOINS}
+		WHERE ${COUNTED_SPENDING} AND ${countedCategorySql()} = ?1 AND ${countedMonthSql()} BETWEEN ?4 AND ?5`;
+
+	return db
+		.prepare(
+			`INSERT INTO budget_amounts (category_id, effective_month, amount_cents) SELECT ?1, ?2, ?3 WHERE ${asked}
+			AND (${HISTORY_FIRST_SQL}) IS ?6
+			AND EXISTS (SELECT 1 FROM (${total}) s WHERE s.total > 0 AND (?3 - 1000) * ${n} < s.total AND s.total <= ?3 * ${n})
+			${upsert}`,
+		)
+		.bind(
+			ask.id,
+			month,
+			answer.cents,
+			ask.months[0]?.month ?? "",
+			ask.months[ask.months.length - 1]?.month ?? "",
+			firstDate,
+		);
+}
+
+/** Writes setup budget answers, optional savings copy, and the budgets stroke in one atomic D1 batch. */
+export async function saveBudgetAnswersBatch(
+	db: D1Database,
+	today: string,
+	firstDate: string | null,
+	answers: { ask: BudgetAsk; answer: BudgetAnswer }[],
+): Promise<number[]> {
+	const month = today.slice(0, 7);
+	const statements: D1PreparedStatement[] = [];
+	const landings: { id: number; at: number }[] = [];
+
+	for (const { ask, answer } of answers) {
+		landings.push({ id: ask.id, at: statements.length });
+
+		if (answer.cents === null) {
+			statements.push(
+				keepBudgetStatement(
+					db,
+					ask.id,
+					answer,
+					`EXISTS (SELECT 1 FROM categories c WHERE c.id = ?2 AND ${budgetAskedSql("c", month)})`,
+				),
+			);
+		} else {
+			statements.push(
+				budgetWriteStatement(db, ask, answer, month, firstDate),
+				keepBudgetStatement(db, ask.id, answer, "changes() > 0"),
+			);
+		}
+	}
+
+	statements.push(
+		savingsCopyStatement(db, month),
+		strokeStatement(db, "budgets", today, budgetsStrokeGuard(month)),
+	);
+	const results = await db.batch(statements);
+
+	return landings.flatMap(({ at, id }) =>
+		(results[at]?.meta.changes ?? 0) > 0 ? [id] : [],
+	);
+}
+
+/** The active bills' names, read with Drizzle ORM. */
+export async function readActiveBillNames(db: D1Database): Promise<string[]> {
+	const results = await drizzle(db)
+		.select({ name: bills.name })
+		.from(bills)
+		.where(eq(bills.active, 1))
+		.all();
+
+	return results.map((row) => row.name);
+}
+
+/** Atomically copies an existing savings goal and draws the budgets stroke if its guard holds. */
+export async function settleBudgetsStroke(
+	db: D1Database,
+	today: string,
+	month: string,
+): Promise<void> {
+	// Stays raw batch: savingsCopyStatement + guarded strokeStatement must run in one transaction.
+	await db.batch([
+		savingsCopyStatement(db, month),
+		strokeStatement(db, "budgets", today, budgetsStrokeGuard(month)),
+	]);
+}
+
+/** Inserts found bills and records their kept count/total in `first_tally` in one D1 batch. */
+export async function saveKeptBillsBatch(
+	db: D1Database,
+	today: string,
+	keep: BillSuggestion[],
+): Promise<{ kept: number; cents: number }> {
+	const statements = keep.flatMap((suggestion) => {
+		const [bill, amounts] = insertBillStatements(
+			db,
+			{
+				name: suggestion.displayName,
+				amountCents: suggestion.amountCents,
+				dueDay: suggestion.dueDay,
+				frequency: "monthly",
+				anchorMonth: null,
+				// SAFETY: keepBills gets its charges from splitKeepable's `keep`, which holds only charges with a category.
+				categoryId: suggestion.categoryId as number,
+				merchantRawName: suggestion.rawName,
+			},
+			today,
+		);
+
+		return [bill, keptBillStatement(db, suggestion.amountCents), amounts];
+	});
+
+	// D1 refuses an empty batch.
+	const results = statements.length > 0 ? await db.batch(statements) : [];
+
+	const added = keep.filter(
+		(_suggestion, index) => (results[index * 3]?.meta.changes ?? 0) > 0,
+	);
+
+	return {
+		kept: added.length,
+		cents: added.reduce((sum, bill) => sum + bill.amountCents, 0),
+	};
+}
+
+/** Reads a household member's check-in state for `/home/seen` using Drizzle ORM. */
+export async function readHomeSeenMember(db: D1Database, email: string) {
+	return drizzle(db)
+		.select({
+			member: sql<number>`${householdMembers.removedAt} IS NULL`,
+			last_seen_ms: sql<
+				number | null
+			>`unixepoch(${householdMembers.homeSeenAt}) * 1000`,
+		})
+		.from(householdMembers)
+		.where(eq(householdMembers.email, email))
+		.get();
+}
+
+/** Records a household member's `/home/seen` presence timestamp if not written within `windowMs`, using Drizzle ORM. */
+export async function recordHomeSeen(
+	db: D1Database,
+	email: string,
+	nowMs: number,
+	windowMs: number,
+): Promise<void> {
+	await drizzle(db)
+		.update(householdMembers)
+		.set({
+			homeSeenAt: sql`datetime(${nowMs} / 1000, 'unixepoch')`,
+		})
+		.where(
+			and(
+				eq(householdMembers.email, email),
+				isNull(householdMembers.removedAt),
+				or(
+					isNull(householdMembers.homeSeenAt),
+					sql`unixepoch(${householdMembers.homeSeenAt}) <= ${nowMs} / 1000 - ${windowMs / 1000}`,
+				),
+			),
+		)
+		.run();
+}
+
+/** Counts Plaid-sourced transactions on connected banks using Drizzle ORM. */
+export async function countLivePlaidTransactions(
+	db: D1Database,
+): Promise<number> {
+	const counted = await drizzle(db)
+		.select({ total: count() })
+		.from(transactions)
+		.innerJoin(accounts, eq(accounts.id, transactions.accountId))
+		.innerJoin(plaidItems, eq(plaidItems.id, accounts.plaidItemId))
+		.where(
+			and(
+				isNull(plaidItems.disconnectedAt),
+				isNotNull(transactions.plaidTransactionId),
+			),
+		)
+		.get();
+
+	return counted?.total ?? 0;
+}
+
+/** Upgrades legacy line-only `heldReadyEmail` entries to full rendered emails in one D1 batch. */
+export async function upgradeLegacyHeldTries(
+	db: D1Database,
+	sqlText: string,
+	entries: { hash: string; payloadJson: string }[],
+): Promise<void> {
+	if (entries.length === 0) return;
+
+	// Stays raw batch: json_set + json_type conditional updates on household_settings.value.
+	await db.batch(
+		entries.map(({ hash, payloadJson }) =>
+			db.prepare(sqlText).bind(hash, payloadJson),
+		),
+	);
+}
+
+/** Reads the `heldReadyEmail` JSON text from `first_tally`. */
+export async function readHeldReadyEmailText(
+	db: D1Database,
+): Promise<string | null> {
+	// Stays raw: json_extract on household_settings.value.
+	const row = await db
+		.prepare(
+			"SELECT json_extract(value, '$.heldReadyEmail') AS held FROM household_settings WHERE key = 'first_tally'",
+		)
+		.first<{ held: string | null }>();
+
+	return row?.held ?? null;
+}
+
+/** Runs a parameterized JSON update statement on `first_tally` (drop/release/recover/claim). */
+export async function runFirstTallyJsonUpdate(
+	db: D1Database,
+	sqlText: string,
+	...binds: (string | number | null)[]
+): Promise<number> {
+	// Stays raw: json_* updates on household_settings.value with dynamic guards.
+	const res = await db
+		.prepare(sqlText)
+		.bind(...binds)
+		.run();
+
+	return res.meta.changes ?? 0;
 }

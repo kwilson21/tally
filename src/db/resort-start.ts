@@ -14,7 +14,7 @@ import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { buildClusters } from "../resort-clusters";
 import { startSorting } from "../sort-start";
-import type { RecheckRun } from "../views/recheck-line";
+import type { RecheckRun } from "../views/suggestions/recheck-line";
 import { readAiSwitches } from "./ai-switches";
 import { resortCandidates } from "./resort-candidates";
 import {

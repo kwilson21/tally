@@ -53,18 +53,18 @@ import {
 } from "../machines/merchant-suggestion";
 import { formatCents } from "../money";
 import { buildTrends, RUN_MONTHS, sameDaysCaption } from "../trends";
-import { TallyMark } from "../views/brand";
-import { FoldedRow } from "../views/folded-row";
 import {
 	BudgetDiagram,
 	CategoriesDiagram,
 	ExclusionsDiagram,
 	TransactionsDiagram,
-} from "../views/how-diagrams";
-import { Layout } from "../views/layout";
-import { MachineDiagram } from "../views/machine-diagram";
-import { StartHere } from "../views/start-here";
-import { SystemDiagram } from "../views/system-diagram";
+} from "../views/diagrams/how-diagrams";
+import { MachineDiagram } from "../views/diagrams/machine-diagram";
+import { SystemDiagram } from "../views/diagrams/system-diagram";
+import { StartHere } from "../views/home/start-here";
+import { TallyMark } from "../views/layout/brand";
+import { Layout } from "../views/layout/layout";
+import { FoldedRow } from "../views/ui/folded-row";
 
 export const howItWorks = new Hono<{ Bindings: Env }>();
 

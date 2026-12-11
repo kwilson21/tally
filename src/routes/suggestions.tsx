@@ -37,7 +37,8 @@ import {
 	decideNeverSuggest,
 } from "../db/suggestion-saves";
 import {
-	neverSuggestAskedSql,
+	askedNeverSuggestKeys,
+	readStoreDisplayNames,
 	type SuggestionItem,
 	suggestionQueue,
 } from "../db/suggestions-queue";
@@ -61,10 +62,11 @@ import {
 } from "../rules/suggestions";
 import { CategoryId, CategoryName } from "../settings/category-form";
 import { tidyName } from "../transactions/tidy-name";
-import { EmptyState } from "../views/empty-state";
-import { Layout } from "../views/layout";
-import { OWN_VALUE, pickValue, STORE_VALUE } from "../views/name-choices";
-import { RecheckLine, type RecheckRun } from "../views/recheck-line";
+import { Layout } from "../views/layout/layout";
+import {
+	RecheckLine,
+	type RecheckRun,
+} from "../views/suggestions/recheck-line";
 import {
 	AskFirst,
 	type CardValues,
@@ -74,7 +76,13 @@ import {
 	NewCategoryRow,
 	SuggestionCard,
 	suggestedRow,
-} from "../views/suggestion-review";
+} from "../views/suggestions/suggestion-review";
+import {
+	OWN_VALUE,
+	pickValue,
+	STORE_VALUE,
+} from "../views/transactions/name-choices";
+import { EmptyState } from "../views/ui/empty-state";
 
 type App = { Bindings: Env & { JEV_API_KEY?: string; AI?: Ai } };
 
@@ -211,15 +219,8 @@ async function storeLabels(
 
 	if (keys.length === 0) return labels;
 
-	const { results } = await db
-		.prepare(
-			`SELECT raw_name AS key, display_name AS name FROM merchants
-			WHERE raw_name IN (SELECT value FROM json_each(?)) AND display_name IS NOT NULL AND display_name != ''`,
-		)
-		.bind(JSON.stringify(keys))
-		.all<{ key: string; name: string }>();
-
-	for (const row of results) labels.set(row.key, row.name);
+	for (const [key, name] of await readStoreDisplayNames(db, keys))
+		labels.set(key, name);
 
 	return labels;
 }
@@ -264,12 +265,7 @@ export async function askedStores(
 	db: D1Database,
 	id: number,
 ): Promise<{ merchantKey: string; label: string }[]> {
-	const { results } = await db
-		.prepare(`SELECT key FROM (${neverSuggestAskedSql("new_category")})`)
-		.bind(id)
-		.all<{ key: string }>();
-
-	const keys = results.map((row) => row.key);
+	const keys = await askedNeverSuggestKeys(db, "new_category", id);
 	const labels = await storeLabels(db, keys);
 
 	return keys.map((key) => ({

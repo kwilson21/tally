@@ -1,6 +1,8 @@
 // How the budgets area's rules (src/rules/budgets.ts) read their facts and save what they decide (decision 190). The
 // rule decides in TypeScript; the database only checks that what the rule read has not changed since, and raises an
 // error when it has, so nothing is saved on stale facts.
+import { desc, lte } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/d1";
 import type { Result } from "../result";
 import type {
 	BudgetFacts,
@@ -15,6 +17,7 @@ import {
 	guardedSave,
 } from "./guarded-save";
 import { leftEmpty } from "./refused";
+import { savingsGoalAmounts } from "./schema";
 
 /** A category's budget in `month`, as SQL: the latest amount at or before it, or NULL when it has none yet. */
 const BUDGET_IN_MONTH =
@@ -48,10 +51,13 @@ export async function savingsGoalFacts(
 	db: D1Database,
 	month: string,
 ): Promise<{ goalCents: number | null }> {
-	const row = await db
-		.prepare(`SELECT ${GOAL_IN_MONTH} AS goalCents`)
-		.bind(month)
-		.first<{ goalCents: number | null }>();
+	const row = await drizzle(db)
+		.select({ goalCents: savingsGoalAmounts.amountCents })
+		.from(savingsGoalAmounts)
+		.where(lte(savingsGoalAmounts.effectiveMonth, month))
+		.orderBy(desc(savingsGoalAmounts.effectiveMonth))
+		.limit(1)
+		.get();
 
 	return { goalCents: row?.goalCents ?? null };
 }
