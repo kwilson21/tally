@@ -1,6 +1,6 @@
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import decisions from "../../docs/decisions.md?raw";
+import decisions from "../../docs/archive/decisions.md?raw";
 import spec from "../../docs/superpowers/specs/2026-09-22-tally-design.md?raw";
 
 describe("security headers", () => {

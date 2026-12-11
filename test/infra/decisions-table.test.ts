@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import decisions from "../../docs/decisions.md?raw";
+import decisions from "../../docs/archive/decisions.md?raw";
 
 // The decisions table's rows are "| # | Date | Decision | Why |": four cells, each split by a bar.
 const cellsOf = (row: string) =>
@@ -8,7 +8,7 @@ const cellsOf = (row: string) =>
 		.slice(1, -1)
 		.map((cell) => cell.trim());
 
-describe("docs/decisions.md's table format", () => {
+describe("docs/archive/decisions.md's table format", () => {
 	it("gives decision 146's row the table's four cells: number, date, decision and why (#762)", () => {
 		const row =
 			decisions.split("\n").find((line) => line.startsWith("| 146 | ")) ?? "";
