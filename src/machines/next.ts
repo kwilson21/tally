@@ -1,60 +1,135 @@
-import { type AnyStateMachine, initialTransition, transition } from "xstate";
-
-/** The row's own context for the guards: plain values, one per key. */
+/** The row's own context for guards and context updates: plain values, one per key. */
 export type MachineContext = {
 	readonly [key: string]: string | number | boolean | null;
 };
 
-// Asks a small state machine what it does next. Pure: no actors, no timers, no effects.
-// Tally's real writes are SQL compare-and-set guards; these machines describe the rules
-// so people can read them, and a test per machine keeps the two in step (for example test/suggestion-machines.test.ts).
+export type TransitionResult<TContext extends MachineContext = MachineContext> =
+	{
+		target: string;
+		context?:
+			| Partial<TContext>
+			| TContext
+			| ((args: { context: TContext }) => Partial<TContext> | TContext);
+		description?: string;
+	};
 
-/**
- * The state the machine moves to on this event, or null when it may not.
- *
- * Null covers an unknown event, an event that this state does not handle, a guard that
- * says no, and any event sent from a final state. XState ignores an unhandled event
- * silently, so this helper asks `can()` first and never relies on that.
- *
- * Throws when `state` is not one of the machine's states. A bad state string from the
- * database is a bug to surface, not a "not allowed" answer.
- *
- * `context`, when given, is the row's own context: the guards read it instead of the
- * machine's default. Without it the guards read the default, as they would at start.
- */
-export function next(
-	machine: AnyStateMachine,
-	state: string,
-	event: string,
-	context?: MachineContext,
-): string | null {
-	const current = restoreState(machine, state, context);
+export type TransitionDef<TContext extends MachineContext = MachineContext> =
+	| TransitionResult<TContext>
+	| ((args: { context: TContext }) => TransitionResult<TContext> | undefined);
 
-	if (!current.can({ type: event })) return null;
-	const [after] = transition(machine, current, { type: event });
+export type StateDef<TContext extends MachineContext = MachineContext> = {
+	type?: "final";
+	description?: string;
+	on?: Record<string, TransitionDef<TContext>>;
+};
 
-	return String(after.value);
+export type MachineConfig<
+	TContext extends MachineContext = MachineContext,
+	TStates extends Record<string, StateDef<TContext>> = Record<
+		string,
+		StateDef<TContext>
+	>,
+> = {
+	id: string;
+	initial: keyof TStates & string;
+	context?: TContext;
+	states: TStates;
+};
+
+export type StateMachine<
+	TContext extends MachineContext = MachineContext,
+	TStates extends Record<string, StateDef<TContext>> = Record<
+		string,
+		StateDef<TContext>
+	>,
+> = MachineConfig<TContext, TStates> & {
+	config: MachineConfig<TContext, TStates>;
+};
+
+type AnyStateDef = {
+	type?: string;
+	description?: string;
+	on?: Record<string, unknown>;
+};
+
+export type AnyStateMachine = {
+	id: string;
+	initial: string;
+	context?: MachineContext;
+	states: Record<string, AnyStateDef>;
+	config: {
+		id: string;
+		initial: string;
+		context?: MachineContext;
+		states: Record<string, AnyStateDef>;
+	};
+};
+
+export function defineMachine<
+	TStates extends Record<string, StateDef<NoInfer<TContext>>>,
+	TContext extends MachineContext = MachineContext,
+>(def: {
+	id: string;
+	initial: keyof TStates & string;
+	context?: TContext;
+	states: TStates;
+}): StateMachine<TContext, TStates> {
+	return { ...def, config: def };
 }
 
-// Turns a state string into a snapshot the machine can reason about. Without a context of
-// its own, the default comes from the machine itself, so guards read the same values they
-// would at start.
-function restoreState(
-	machine: AnyStateMachine,
+/** Evaluates one event from `state` (returning `{ value, context }`, or `null` when final, unhandled, or refused by a guard). */
+export function transition<TContext extends MachineContext>(
+	machine: {
+		id: string;
+		context?: TContext;
+		states: Record<string, StateDef<TContext>>;
+	},
 	state: string,
-	context?: MachineContext,
-) {
-	if (!isKnownState(machine, state)) {
+	event: string,
+	context?: TContext,
+): { value: string; context: TContext } | null {
+	if (!Object.hasOwn(machine.states, state)) {
 		throw new Error(`Unknown state "${state}" for machine "${machine.id}"`);
 	}
 
-	if (context) return machine.resolveState({ value: state, context });
-	const [initial] = initialTransition(machine);
+	const stateDef = machine.states[state];
+	if (
+		!stateDef ||
+		stateDef.type === "final" ||
+		!stateDef.on ||
+		!Object.hasOwn(stateDef.on, event)
+	) {
+		return null;
+	}
 
-	return machine.resolveState({ value: state, context: initial.context });
+	const raw = stateDef.on[event];
+	if (!raw) return null;
+
+	const ctx = (context ?? machine.context ?? {}) as TContext;
+	const resolved = typeof raw === "function" ? raw({ context: ctx }) : raw;
+	if (!resolved) return null;
+
+	const update =
+		typeof resolved.context === "function"
+			? resolved.context({ context: ctx })
+			: resolved.context;
+
+	return {
+		value: resolved.target,
+		context: update ? { ...ctx, ...update } : ctx,
+	};
 }
 
-// True when the string names one of the machine's top-level states.
-function isKnownState(machine: AnyStateMachine, state: string): boolean {
-	return Object.hasOwn(machine.config.states ?? {}, state);
+/** The state the machine moves to on this event, or `null` when it may not. Throws on an unknown state. */
+export function next<TContext extends MachineContext>(
+	machine: {
+		id: string;
+		context?: TContext;
+		states: Record<string, StateDef<TContext>>;
+	},
+	state: string,
+	event: string,
+	context?: TContext,
+): string | null {
+	return transition(machine, state, event, context)?.value ?? null;
 }

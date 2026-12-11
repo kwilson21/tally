@@ -1,4 +1,4 @@
-import { setup } from "xstate";
+import { defineMachine } from "./next";
 
 // The GitHub filing of one feedback row (issue #863, first half). A row is filed as one issue in the private feedback
 // repo; the row's four columns (github_issue_number, filing_at, attempts, last_status) say where it is, and this
@@ -19,7 +19,7 @@ import { setup } from "xstate";
 //   LEASE_EXPIRED  a claim has run out with no answer: the same as a failed try.
 //   LEASE_EXPIRED_LAST_TRY  the same cut-off try, on the cap's try: the row gives up as exhausted.
 //
-// FAILED and LEASE_EXPIRED come as a pair with a _LAST_TRY twin, because this xstate cannot guard a transition object,
+// FAILED and LEASE_EXPIRED come as a pair with a _LAST_TRY twin, because this machine cannot guard a transition object,
 // and the target depends on the count. failureMove picks the plain move below the cap and the twin at the cap, from the
 // row's stored count, so every caller (the machine's tests included) takes the same move.
 //
@@ -42,7 +42,7 @@ export type GiveUpReason = "rejected" | "exhausted";
 /** The row's own count, which the guards and transitions read. */
 export type FilingContext = { attempts: number };
 
-export const feedbackFiling = setup({}).createMachine({
+export const feedbackFiling = defineMachine({
 	id: "feedbackFiling",
 	initial: "unfiled",
 	context: { attempts: 0 },

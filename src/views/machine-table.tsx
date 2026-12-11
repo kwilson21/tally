@@ -1,8 +1,9 @@
 // A state machine as tables, read by machineGraph from the same definition the picture reads (MachineDiagram), so the
 // tables cannot drift from the rule. For a machine too tangled to draw as a picture: its moves grouped by what sets
 // them off, one table for each group, with where each move starts, where it goes and what happens.
-import type { AnyStateMachine } from "xstate";
+
 import { machineGraph } from "../machines/graph";
+import type { AnyStateMachine } from "../machines/next";
 
 // One heading of the table: its title, then the events it groups (the machine's own event names).
 type MoveGroup = { title: string; events: readonly string[] };

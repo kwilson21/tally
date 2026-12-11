@@ -1,4 +1,4 @@
-import { setup } from "xstate";
+import { defineMachine } from "./next";
 
 // The ready email's claim for one address (issue #863, second half; decision 224). An address is in one of four states,
 // read from the stored record by readyStateOf below. The claim writes the email it will send, its kept try, and a stamp
@@ -20,7 +20,7 @@ import { setup } from "xstate";
 /** How long a claim holds, in minutes: a run that has not finished by then was cut off (the same lease as the feedback and the push). */
 export const READY_LEASE_MINUTES = 10;
 
-export const readyClaimMachine = setup({}).createMachine({
+export const readyClaimMachine = defineMachine({
 	id: "readyClaim",
 	initial: "waiting",
 	states: {

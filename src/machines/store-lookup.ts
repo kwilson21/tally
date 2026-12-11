@@ -1,6 +1,6 @@
-import { setup } from "xstate";
 // Type-only: erased at build time, so this machine never pulls in the Drizzle runtime.
 import type { MERCHANT_LOOKUP_STATUS_VALUES } from "../db/schema";
+import { defineMachine } from "./next";
 
 /**
  * The web lookup of a store, in plain words (spec §7, "Store lookup"):
@@ -33,7 +33,7 @@ export const LOOKUP_LEASE_MS = 15 * 60 * 1000;
 /** The row's own context: how many searches have failed in a row. */
 export type StoreLookupContext = { attempts: number };
 
-export const storeLookupMachine = setup({}).createMachine({
+export const storeLookupMachine = defineMachine({
 	id: "storeLookup",
 	initial: "none",
 	context: { attempts: 0 },

@@ -196,9 +196,6 @@ importers:
       pele:
         specifier: 1.13.0
         version: 1.13.0
-      xstate:
-        specifier: 6.0.0-beta.1
-        version: 6.0.0-beta.1
     devDependencies:
       '@biomejs/biome':
         specifier: ^2.5.14
@@ -1822,10 +1819,6 @@ packages:
       utf-8-validate:
         optional: true
 
-  xstate@6.0.0-beta.1:
-    resolution: {integrity: sha512-HzG+CdBxkxcqBv91aUfbscjKhREhnu949en+Ype3kIZ0cUVmK7LsPWU06GMyu+O7z9bIq52eDPQfzlUM7AtJ9g==}
-    hasBin: true
-
   youch-core@0.3.3:
     resolution: {integrity: sha512-ho7XuGjLaJ2hWHoK8yFnsUGy2Y5uDpqSTq1FkHLK4/oqKtyUU1AFbOOxY4IpC9f0fTLjwYbslUz0Po5BpD1wrA==}
 
@@ -2957,8 +2950,6 @@ snapshots:
       - utf-8-validate
 
   ws@8.21.0: {}
-
-  xstate@6.0.0-beta.1: {}
 
   youch-core@0.3.3:
     dependencies:

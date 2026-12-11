@@ -2,8 +2,9 @@
 // rule: add a state or an event and it appears here. Boxes are states, top to bottom in the order a thing moves
 // through them; a finished state is shaded; a short word on each arrow names the event. The list under the picture
 // says every arrow in a sentence.
-import type { AnyStateMachine } from "xstate";
+
 import { machineGraph } from "../machines/graph";
+import type { AnyStateMachine } from "../machines/next";
 import { PeleDiagram } from "./pele-diagram";
 
 const shown = (event: string) => event.toLowerCase().replaceAll("_", " ");

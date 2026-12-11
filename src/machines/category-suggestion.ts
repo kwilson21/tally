@@ -1,4 +1,4 @@
-import { setup } from "xstate";
+import { defineMachine } from "./next";
 
 /**
  * A suggested new category ("Pet Care", from three purchases Jev found no category for), in plain words:
@@ -31,7 +31,7 @@ export const CATEGORY_SUGGESTION_STATES = [
 export type CategorySuggestionState =
 	(typeof CATEGORY_SUGGESTION_STATES)[number];
 
-export const categorySuggestionMachine = setup({}).createMachine({
+export const categorySuggestionMachine = defineMachine({
 	id: "category-suggestion",
 	initial: "born",
 	states: {

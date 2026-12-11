@@ -1,6 +1,5 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
-import { transition } from "xstate";
 import {
 	FILING_ATTEMPT_CAP,
 	type FilingState,
@@ -11,7 +10,7 @@ import {
 	readySql,
 	type StoredFiling,
 } from "../src/machines/feedback-filing";
-import { next } from "../src/machines/next";
+import { next, transition } from "../src/machines/next";
 import { fileFeedbackIssue } from "../src/routes/feedback";
 import { fakeFetch } from "./helpers/doubles";
 import { present } from "./helpers/present";
@@ -34,14 +33,12 @@ const EVENTS = [
 
 /** The state and count the machine reaches from a state and a count, after one event. */
 function moveOf(state: string, attempts: number, event: string) {
-	const from = feedbackFiling.resolveState({
-		value: state,
-		context: { attempts },
-	});
+	const after = transition(feedbackFiling, state, event, { attempts });
+	if (!after) {
+		throw new Error(`Refused transition: ${state} + ${event}`);
+	}
 
-	const [after] = transition(feedbackFiling, from, { type: event });
-
-	return { state: String(after.value), attempts: after.context.attempts };
+	return { state: after.value, attempts: after.context.attempts };
 }
 
 describe("the feedback filing machine", () => {
@@ -484,18 +481,24 @@ describe("every writer agrees with the machine, from every state", () => {
 
 	/** The state and count after a run of events from a state and a count. */
 	function runFrom(state: string, attempts: number, events: string[]) {
-		let snapshot = feedbackFiling.resolveState({
-			value: state,
-			context: { attempts },
-		});
+		let current = { value: state, context: { attempts } };
 
-		for (const type of events) {
-			[snapshot] = transition(feedbackFiling, snapshot, { type });
+		for (const event of events) {
+			const after = transition(
+				feedbackFiling,
+				current.value,
+				event,
+				current.context,
+			);
+			if (!after) {
+				throw new Error(`Refused transition: ${current.value} + ${event}`);
+			}
+			current = after;
 		}
 
 		return {
-			state: String(snapshot.value),
-			attempts: snapshot.context.attempts,
+			state: current.value,
+			attempts: current.context.attempts,
 		};
 	}
 

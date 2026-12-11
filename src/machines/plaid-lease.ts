@@ -1,5 +1,5 @@
-import { setup } from "xstate";
 import { SYNC_LEASE_MINUTES } from "../plaid/timing";
+import { defineMachine } from "./next";
 
 // The bank sync lease (issue #1100): one bank's sync holds `sync_locked_until` and `sync_lock_id` for SYNC_LEASE_MINUTES,
 // and a run that is cut off leaves its lease to run out. A lease's id is a fencing token: every write a sync makes carries
@@ -19,7 +19,7 @@ import { SYNC_LEASE_MINUTES } from "../plaid/timing";
 // The machine has no context: no move depends on a value (the lease's age is decided by leaseStateOf before an event is
 // sent), so every transition is an object with a string target, as src/machines/ready-claim.ts does.
 
-export const plaidLeaseMachine = setup({}).createMachine({
+export const plaidLeaseMachine = defineMachine({
 	id: "plaidLease",
 	initial: "free",
 	states: {

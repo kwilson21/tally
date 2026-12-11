@@ -1,4 +1,4 @@
-import { setup } from "xstate";
+import { defineMachine } from "./next";
 
 /**
  * The sorting turn (decision 139): one sorting group at a time may ask Jev about the household's transactions, so two
@@ -23,7 +23,7 @@ import { setup } from "xstate";
  * The real writes are the single compare-and-set statements in src/db/sorting-turn.ts; this machine is the one place
  * the rule is stated, and test/sorting-turn-machine.test.ts runs every state against every event through them.
  */
-export const sortingTurnMachine = setup({}).createMachine({
+export const sortingTurnMachine = defineMachine({
 	id: "sorting-turn",
 	initial: "free",
 	states: {
